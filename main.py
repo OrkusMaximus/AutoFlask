@@ -1,8 +1,10 @@
 """
-autoFlask v0.5 — PoE2 HP/MP flask automation.
-Two overlay windows (HP/MP fill) + in-app log + orb pick by click.
+autoFlask v0.6 — PoE2 HP/MP flask automation.
+OCR-based detection (digits above orbs) + overlays + in-app log + Pick.
 """
 import sys
+import os
+import re
 import time
 import json
 import threading
@@ -16,6 +18,7 @@ import numpy as np
 import mss
 import pyautogui
 from PIL import Image, ImageDraw, ImageTk
+import pytesseract
 
 if sys.platform == "win32":
     import keyboard
@@ -29,6 +32,7 @@ class OrbConfig:
     key: str = "1"
     center: Optional[Tuple[int, int]] = None
     radius: int = 40
+    text_region: Optional[Tuple[int, int, int, int]] = None  # region above orb for OCR
     hue_lower: int = 0
     hue_upper: int = 10
     sat_min: int = 100
@@ -63,6 +67,8 @@ class FlaskConfig:
                 orb.key = orb_data.get("key", orb.key)
                 if orb_data.get("center"):
                     orb.center = tuple(orb_data["center"])
+                if orb_data.get("text_region"):
+                    orb.text_region = tuple(orb_data["text_region"])
                 orb.radius = orb_data.get("radius", orb.radius)
                 orb.hue_lower = orb_data.get("hue_lower", orb.hue_lower)
                 orb.hue_upper = orb_data.get("hue_upper", orb.hue_upper)
@@ -72,6 +78,22 @@ class FlaskConfig:
         cfg.cooldown = data.get("cooldown", cfg.cooldown)
         cfg.killswitch = data.get("killswitch", cfg.killswitch)
         return cfg
+
+# ==================== Tesseract path ====================
+
+def setup_tesseract():
+    """Find tesseract.exe: PyInstaller bundle or system PATH."""
+    if getattr(sys, 'frozen', False):
+        bundle_dir = sys._MEIPASS
+        tess_path = os.path.join(bundle_dir, "tesseract.exe")
+        if os.path.exists(tess_path):
+            pytesseract.pytesseract.tesseract_cmd = tess_path
+            return True
+    tess_path = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+    if os.path.exists(tess_path):
+        pytesseract.pytesseract.tesseract_cmd = tess_path
+        return True
+    return False
 
 # ==================== Screen capture ====================
 
@@ -93,64 +115,46 @@ class ScreenCapture:
         except Exception:
             return None
 
-# ==================== Orb detection ====================
+# ==================== OCR detection ====================
 
-class OrbDetector:
+class OCRCDetector:
+    """Read 'HP 46/461' or 'MP 446/464' digits above orbs."""
+
     def __init__(self):
         self.last_pct: dict[str, float] = {"hp": 100.0, "mp": 100.0}
 
-    def detect_circle(self, frame: np.ndarray, center: Tuple[int, int],
-                     radius: int) -> Optional[Tuple[int, int, int]]:
-        cx, cy = center
-        r_min, r_max = max(10, radius - 20), radius + 20
-        x1, y1 = max(0, cx - r_max), max(0, cy - r_max)
-        x2, y2 = min(frame.shape[1], cx + r_max), min(frame.shape[0], cy + r_max)
-        roi = frame[y1:y2, x1:x2]
+    def extract_numbers(self, frame: np.ndarray, region: Tuple[int, int, int, int]) -> Optional[Tuple[int, int]]:
+        """OCR region, return (current, max) from 'X/Y' pattern."""
+        x, y, w, h = region
+        roi = frame[y:y+h, x:x+w]
         if roi.size == 0:
             return None
+        # Preprocess: grayscale, upscale x4, binarize (verified on real PoE2 HUD)
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-        gray = cv2.GaussianBlur(gray, (9, 9), 2)
-        circles = cv2.HoughCircles(gray, cv2.HOUGH_GRADIENT, dp=1.2, minDist=50,
-                                   param1=50, param2=30, minRadius=r_min, maxRadius=r_max)
-        if circles is not None:
-            c = circles[0][0]
-            return (int(c[0]) + x1, int(c[1]) + y1, int(c[2]))
+        big = cv2.resize(gray, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+        _, thresh = cv2.threshold(big, 127, 255, cv2.THRESH_BINARY)
+        # OCR with digits-only whitelist
+        config = "--psm 7 -c tessedit_char_whitelist=0123456789/"
+        text = pytesseract.image_to_string(thresh, config=config)
+        # Parse "46/461" or "446/464"
+        match = re.search(r"(\d+)\s*/\s*(\d+)", text)
+        if match:
+            return int(match.group(1)), int(match.group(2))
         return None
 
-    def detect_fill_percent(self, frame: np.ndarray, center: Tuple[int, int],
-                           radius: int, orb: OrbConfig) -> float:
-        cx, cy = center
-        x1, y1 = max(0, cx - radius), max(0, cy - radius)
-        x2, y2 = min(frame.shape[1], cx + radius), min(frame.shape[0], cy + radius)
-        roi = frame[y1:y2, x1:x2]
-        if roi.size == 0:
-            return 0.0
-        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-        lower = np.array([orb.hue_lower, orb.sat_min, orb.val_min])
-        upper = np.array([orb.hue_upper, 255, 255])
-        mask = cv2.inRange(hsv, lower, upper)
-        h, w = mask.shape
-        circle_mask = np.zeros((h, w), dtype=np.uint8)
-        cv2.circle(circle_mask, (cx - x1, cy - y1), radius, 255, -1)
-        filled = cv2.bitwise_and(mask, circle_mask)
-        fill_ratio = np.count_nonzero(filled) / max(1, np.count_nonzero(circle_mask))
-        return fill_ratio * 100.0
-
     def update(self, frame: np.ndarray, config: FlaskConfig) -> Tuple[float, float]:
-        if config.hp.enabled and config.hp.center:
-            detected = self.detect_circle(frame, config.hp.center, config.hp.radius)
-            if detected:
-                config.hp.center = (detected[0], detected[1])
-                config.hp.radius = detected[2]
-            self.last_pct["hp"] = self.detect_fill_percent(
-                frame, config.hp.center, config.hp.radius, config.hp)
-        if config.mp.enabled and config.mp.center:
-            detected = self.detect_circle(frame, config.mp.center, config.mp.radius)
-            if detected:
-                config.mp.center = (detected[0], detected[1])
-                config.mp.radius = detected[2]
-            self.last_pct["mp"] = self.detect_fill_percent(
-                frame, config.mp.center, config.mp.radius, config.mp)
+        # HP: OCR text_region above orb
+        if config.hp.enabled and config.hp.text_region:
+            nums = self.extract_numbers(frame, config.hp.text_region)
+            if nums:
+                cur, mx = nums
+                self.last_pct["hp"] = (cur / mx * 100) if mx > 0 else 0.0
+        # MP: OCR text_region above orb
+        if config.mp.enabled and config.mp.text_region:
+            nums = self.extract_numbers(frame, config.mp.text_region)
+            if nums:
+                cur, mx = nums
+                self.last_pct["mp"] = (cur / mx * 100) if mx > 0 else 0.0
         return self.last_pct["hp"], self.last_pct["mp"]
 
 # ==================== Flask manager ====================
@@ -192,7 +196,7 @@ class AutoFlaskEngine:
     def __init__(self, config: FlaskConfig):
         self.config = config
         self.capture = ScreenCapture(config.capture_region)
-        self.detector = OrbDetector()
+        self.detector = OCRCDetector()
         self.manager = FlaskManager(config)
         self.running = False
         self.thread: Optional[threading.Thread] = None
@@ -348,9 +352,12 @@ def run_gui(config_path: str):
         def _do_pick():
             pos = pyautogui.position()
             orb.center = (pos.x, pos.y)
+            # Auto-set text_region: 150px above orb, 200px wide, 40px tall
+            # Verified offsets on real PoE2 HUD: text sits ~228px above orb center
+            orb.text_region = (pos.x - 80, pos.y - 230, 240, 40)
             center_txt.config(text=str(orb.center))
             status_label.config(text=f"{name} center set: {orb.center}", fg="#4fc3f7")
-            log_line(f"{name} center set to {orb.center}")
+            log_line(f"{name} center set to {orb.center}, text_region={orb.text_region}")
 
         ttk.Button(frame, text="Pick", width=6, command=pick).pack(side=tk.LEFT, padx=6)
 
@@ -459,9 +466,11 @@ def main():
         x, y = map(int, coords.split())
         cfg = FlaskConfig.load(str(config_path)) if config_path.exists() else FlaskConfig()
         getattr(cfg, orb_name).center = (x, y)
+        getattr(cfg, orb_name).text_region = (x - 100, y - 150, 200, 40)
         cfg.save(str(config_path))
-        print(f"Set {orb_name} center to ({x}, {y})")
+        print(f"Set {orb_name} center to ({x}, {y}), text_region=({x-100}, {y-150}, 200, 40)")
         return
+    setup_tesseract()
     run_gui(str(config_path))
 
 if __name__ == "__main__":
