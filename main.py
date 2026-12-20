@@ -43,20 +43,26 @@ class OrbConfig:
     val_min: int = 100
 
 # Orb anchor fractions (verified on real PoE2 HUD 2559x1439) — resolution-independent
-HP_FX, HP_FY = 0.0684, 0.9159
-MP_FX, MP_FY = 0.9308, 0.9159
+HP_FX, HP_FY = 0.0903, 0.7632  # orb center (not digits)
+MP_FX, MP_FY = 0.9522, 0.7632
 # Text block offsets as fractions of resolution (digits sit above orb center)
 TEXT_DY = 0.148
 TEXT_DX = 0.0098
 TEXT_W = 0.11
 TEXT_H = 0.021
 
+# PRECISE digit regions from real screenshot (2559x1439) — use these directly
+HP_TEXT_FX, HP_TEXT_FY, HP_TEXT_FW, HP_TEXT_FH = 0.0754, 0.7422, 0.0258, 0.0327
+MP_TEXT_FX, MP_TEXT_FY, MP_TEXT_FW, MP_TEXT_FH = 0.9347, 0.7422, 0.0332, 0.0327
+
 @dataclass
 class FlaskConfig:
     capture_region: Optional[Tuple[int, int, int, int]] = None
-    hp: OrbConfig = field(default_factory=lambda: OrbConfig(key="1", fx=HP_FX, fy=HP_FY))
+    hp: OrbConfig = field(default_factory=lambda: OrbConfig(key="1", fx=HP_FX, fy=HP_FY,
+                                                             text_region=None))  # will use HP_TEXT_F*
     mp: OrbConfig = field(default_factory=lambda: OrbConfig(key="2", fx=MP_FX, fy=MP_FY,
-                                                           hue_lower=100, hue_upper=130))
+                                                             hue_lower=100, hue_upper=130,
+                                                             text_region=None))  # will use MP_TEXT_F*
     check_interval: float = 0.5
     cooldown: float = 0.0
     killswitch: str = "f8"
@@ -140,14 +146,17 @@ def resolve_screen_size(config: FlaskConfig) -> Tuple[int, int]:
 
 
 def apply_resolution(config: FlaskConfig, screen: Tuple[int, int]) -> None:
-    """Recompute orb centers and OCR text regions from fractions for given screen size."""
+    """Recompute orb centers and OCR text regions from fractions for given screen size.
+    Uses PRECISE digit regions from real screenshot (HP_TEXT_F*, MP_TEXT_F*) instead of generic offsets."""
     w, h = screen
-    for orb in (config.hp, config.mp):
-        orb.center = (int(w * orb.fx), int(h * orb.fy))
-        orb.text_region = (int(w * orb.fx - w * TEXT_DX),
-                           int(h * orb.fy - h * TEXT_DY),
-                           int(w * TEXT_W),
-                           int(h * TEXT_H))
+    # HP orb center + digit region
+    config.hp.center = (int(w * HP_FX), int(h * HP_FY))
+    config.hp.text_region = (int(w * HP_TEXT_FX), int(h * HP_TEXT_FY),
+                             int(w * HP_TEXT_FW), int(h * HP_TEXT_FH))
+    # MP orb center + digit region
+    config.mp.center = (int(w * MP_FX), int(h * MP_FY))
+    config.mp.text_region = (int(w * MP_TEXT_FX), int(h * MP_TEXT_FY),
+                             int(w * MP_TEXT_FW), int(h * MP_TEXT_FH))
 
 class ScreenCapture:
     def __init__(self, region: Optional[Tuple[int, int, int, int]] = None):
