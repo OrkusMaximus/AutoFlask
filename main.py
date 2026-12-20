@@ -102,9 +102,12 @@ class FlaskConfig:
 # ==================== Tesseract path ====================
 
 def setup_tesseract():
-    """Find tesseract.exe: PyInstaller bundle or system PATH."""
+    """Find tesseract.exe: PyInstaller bundle or system PATH. Add bundle to PATH for DLL resolution."""
     if getattr(sys, 'frozen', False):
         bundle_dir = sys._MEIPASS
+        # CRITICAL: Add bundle to PATH so tesseract.exe finds its DLLs (libleptonica-6, etc.)
+        # PyInstaller extracts binaries here, but Windows DLL loader doesn't search _MEIPASS by default
+        os.environ["PATH"] = bundle_dir + os.pathsep + os.environ.get("PATH", "")
         tess_path = os.path.join(bundle_dir, "tesseract.exe")
         if os.path.exists(tess_path):
             pytesseract.pytesseract.tesseract_cmd = tess_path
@@ -185,6 +188,19 @@ class OCRCDetector:
         # OCR with digits-only whitelist
         config = "--psm 7 -c tessedit_char_whitelist=0123456789/"
         text = pytesseract.image_to_string(thresh, config=config)
+        # Log raw OCR text (first 5 captures)
+        if not hasattr(self, '_ocr_log_count'):
+            self._ocr_log_count = 0
+        if self._ocr_log_count < 5:
+            print(f"[OCR RAW] region={region} text={repr(text)}")
+            self._ocr_log_count += 1
+        # Save OCR debug screenshot (first 3 captures only)
+        if not hasattr(self, '_debug_count'):
+            self._debug_count = 0
+        if self._debug_count < 3:
+            debug_path = Path.cwd() / f"ocr_debug_{self._debug_count}_{region[2]}x{region[3]}.png"
+            cv2.imwrite(str(debug_path), thresh)
+            self._debug_count += 1
         # Parse "46/461" or "446/464"
         match = re.search(r"(\d+)\s*/\s*(\d+)", text)
         if match:
@@ -356,15 +372,20 @@ def run_gui(config_path: str):
 
     root = tk.Tk()
     root.title("autoFlask - PoE2")
-    root.geometry("560x820")
-    root.configure(bg="#1e1e1e")
+    root.geometry("600x900")
+    root.configure(bg="#0d1117")
+    root.resizable(False, False)
 
     style = ttk.Style()
     style.theme_use("clam")
-    style.configure("TFrame", background="#1e1e1e")
-    style.configure("TLabel", background="#1e1e1e", foreground="#e0e0e0")
-    style.configure("TButton", background="#2d2d2d", foreground="#e0e0e0")
-    style.map("TButton", background=[("active", "#3d3d3d")])
+    style.configure("TFrame", background="#0d1117")
+    style.configure("TLabel", background="#0d1117", foreground="#c9d1d9", font=("Segoe UI", 10))
+    style.configure("TLabelframe", background="#0d1117", foreground="#58a6ff", font=("Segoe UI", 10, "bold"))
+    style.configure("TLabelframe.Label", background="#0d1117", foreground="#58a6ff")
+    style.configure("TButton", background="#21262d", foreground="#c9d1d9", font=("Segoe UI", 10), borderwidth=1)
+    style.map("TButton", background=[("active", "#30363d"), ("pressed", "#161b22")])
+    style.configure("TCheckbutton", background="#0d1117", foreground="#c9d1d9")
+    style.configure("TCombobox", fieldbackground="#161b22", background="#21262d", foreground="#c9d1d9")
 
     engine = AutoFlaskEngine(config)
     overlays: dict[str, OrbOverlay] = {}
@@ -382,14 +403,14 @@ def run_gui(config_path: str):
     # ---- LOG (in-app) ----
     log_frame = ttk.LabelFrame(root, text="Log", padding=5)
     log_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
-    log_text = tk.Text(log_frame, height=14, bg="#141414", fg="#b8e986",
-                       wrap=tk.WORD, font=("Consolas", 9))
+    log_text = tk.Text(log_frame, height=14, bg="#010409", fg="#7ee787",
+                       wrap=tk.WORD, font=("Consolas", 9), relief=tk.FLAT, borderwidth=0)
     log_text.pack(fill=tk.BOTH, expand=True)
 
     # ---- status ----
-    status_label = tk.Label(root, text="Stopped", font=("Segoe UI", 12),
-                            bg="#1e1e1e", fg="#4fc3f7")
-    status_label.pack()
+    status_label = tk.Label(root, text="Stopped", font=("Segoe UI", 13, "bold"),
+                            bg="#0d1117", fg="#58a6ff")
+    status_label.pack(pady=8)
 
     # ---- resolution menu ----
     RES_OPTIONS = ["Auto", "1920x1080", "2560x1440", "2559x1439", "1280x720", "1600x900", "3440x1440"]
@@ -412,21 +433,22 @@ def run_gui(config_path: str):
 
     # ---- orb settings ----
     def orb_panel(name: str, orb: OrbConfig, title: str):
-        frame = ttk.LabelFrame(root, text=title, padding=8)
-        frame.pack(fill=tk.X, padx=10, pady=4)
+        frame = ttk.LabelFrame(root, text=title, padding=10)
+        frame.pack(fill=tk.X, padx=10, pady=5)
         enabled = tk.BooleanVar(value=orb.enabled)
         ttk.Checkbutton(frame, text="Enabled", variable=enabled).pack(side=tk.LEFT)
         thresh = tk.IntVar(value=orb.threshold)
-        ttk.Label(frame, text="Threshold:").pack(side=tk.LEFT, padx=(10, 2))
+        ttk.Label(frame, text="Threshold:").pack(side=tk.LEFT, padx=(15, 4))
         ttk.Scale(frame, from_=0, to=100, variable=thresh).pack(side=tk.LEFT, fill=tk.X, expand=True)
-        tlabel = ttk.Label(frame, text=f"{orb.threshold}%")
-        tlabel.pack(side=tk.LEFT, padx=4)
+        tlabel = ttk.Label(frame, text=f"{orb.threshold}%", font=("Segoe UI", 10, "bold"), foreground="#f0883e")
+        tlabel.pack(side=tk.LEFT, padx=6)
         thresh.trace_add("write", lambda *a: tlabel.config(text=f"{thresh.get()}%"))
         key = tk.StringVar(value=orb.key)
-        ttk.Label(frame, text="Key:").pack(side=tk.LEFT, padx=(10, 2))
-        ttk.Entry(frame, textvariable=key, width=4).pack(side=tk.LEFT)
-        center_txt = ttk.Label(frame, text=str(orb.center or "not set"))
-        center_txt.pack(side=tk.LEFT, padx=10)
+        ttk.Label(frame, text="Key:").pack(side=tk.LEFT, padx=(15, 4))
+        key_entry = ttk.Entry(frame, textvariable=key, width=4, font=("Consolas", 10, "bold"), justify=tk.CENTER)
+        key_entry.pack(side=tk.LEFT)
+        center_txt = ttk.Label(frame, text=str(orb.center or "not set"), font=("Consolas", 9), foreground="#8b949e")
+        center_txt.pack(side=tk.LEFT, padx=15)
 
         def pick():
             status_label.config(text=f"Pick {name}: click the orb in 3 sec...", fg="#ffb74d")
@@ -458,7 +480,7 @@ def run_gui(config_path: str):
 
     # ---- buttons ----
     btn_frame = ttk.Frame(root)
-    btn_frame.pack(fill=tk.X, padx=10, pady=6)
+    btn_frame.pack(fill=tk.X, padx=10, pady=8)
 
     def ensure_overlays():
         if "hp" not in overlays:
@@ -485,7 +507,8 @@ def run_gui(config_path: str):
 
     def toggle_kill():
         active = engine.toggle_killswitch()
-        btn_kill.config(text="KILL: ON" if active else "KILL: OFF")
+        btn_kill.config(text="KILL: ON" if active else "KILL: OFF",
+                       background="#da3633" if active else "#21262d")
         log_line(f"KILL {'ON' if active else 'OFF'}")
 
     def save_config():
@@ -499,9 +522,12 @@ def run_gui(config_path: str):
     btn_start.pack(side=tk.LEFT, padx=4)
     btn_stop = ttk.Button(btn_frame, text="STOP", command=stop, state="disabled")
     btn_stop.pack(side=tk.LEFT, padx=4)
-    btn_kill = ttk.Button(btn_frame, text="KILL: OFF", command=toggle_kill)
+    btn_kill = tk.Button(btn_frame, text="KILL: OFF", command=toggle_kill,
+                        bg="#21262d", fg="#c9d1d9", font=("Segoe UI", 10), 
+                        activebackground="#da3633", activeforeground="#ffffff",
+                        relief=tk.FLAT, borderwidth=0, padx=10, pady=4)
     btn_kill.pack(side=tk.LEFT, padx=4)
-    ttk.Button(btn_frame, text="Save Config", command=save_config).pack(side=tk.LEFT, padx=4)
+    ttk.Button(btn_frame, text="Save Config", command=save_config).pack(side=tk.RIGHT, padx=4)
 
     # ---- event pump from worker thread ----
     def pump():
