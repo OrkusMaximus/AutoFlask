@@ -150,6 +150,7 @@ class FlaskConfig:
         orb_fx=MP_ORB[0], orb_fy=MP_ORB[1]))
     check_interval: float = 0.3
     confirm_reads: int = 1        # N consecutive successful reads before pressing (1 = instant)
+    press_cooldown: float = 0.0   # min seconds between two presses of the same flask (0 = instant)
     killswitch: str = "f8"
     debug_view: bool = False
 
@@ -173,7 +174,7 @@ class FlaskConfig:
                 for k, v in o.items():
                     if hasattr(orb, k) and v is not None:
                         setattr(orb, k, v)
-        for k in ("check_interval", "confirm_reads", "killswitch", "debug_view"):
+        for k in ("check_interval", "confirm_reads", "press_cooldown", "killswitch", "debug_view"):
             if k in data:
                 setattr(cfg, k, data[k])
         return cfg
@@ -327,7 +328,9 @@ class FlaskLogic:
             self.streak[name] += 1
             if self.streak[name] >= self.config.confirm_reads:
                 now = time.time()
-                if now - self.last_action[name] >= 1.0:   # max 1 press/sec per flask
+                # press_cooldown: 0 = instant (default). Anti-spam on loading screens is
+                # handled by the HUD-presence check, not by this timer.
+                if now - self.last_action[name] >= self.config.press_cooldown:
                     self.last_action[name] = now
                     self.streak[name] = 0
                     return f"{name.upper()} {cur}/{mx} = {pct:.0f}% < {orb.threshold}% -> key '{orb.key}'"
@@ -522,6 +525,7 @@ class GuiApp:
             v["key"].set(orb.key)
         self.confirm_var.set(self.config.confirm_reads)
         self.interval_var.set(self.config.check_interval)
+        self.cooldown_var.set(self.config.press_cooldown)
         self.debug_var.set(self.config.debug_view)
 
     # ---- UI construction ----
@@ -564,6 +568,10 @@ class GuiApp:
         ttk.Label(opt, text="Confirm reads (anti-spam):").pack(side=tk.LEFT)
         self.confirm_var = tk.IntVar(value=self.config.confirm_reads)
         ttk.Spinbox(opt, from_=1, to=10, textvariable=self.confirm_var, width=4).pack(side=tk.LEFT, padx=6)
+        ttk.Label(opt, text="Cooldown (sec):").pack(side=tk.LEFT, padx=(10, 0))
+        self.cooldown_var = tk.DoubleVar(value=self.config.press_cooldown)
+        ttk.Spinbox(opt, from_=0.0, to=5.0, increment=0.1, textvariable=self.cooldown_var,
+                    width=5).pack(side=tk.LEFT, padx=(4, 15))
         self.debug_var = tk.BooleanVar(value=self.config.debug_view)
         ttk.Checkbutton(opt, text="Debug view (show what OCR sees)",
                         variable=self.debug_var).pack(side=tk.LEFT, padx=15)
@@ -635,6 +643,10 @@ class GuiApp:
         except (tk.TclError, ValueError):
             pass
         self.config.confirm_reads = max(1, self.confirm_var.get())
+        try:
+            self.config.press_cooldown = max(0.0, min(5.0, float(self.cooldown_var.get())))
+        except (tk.TclError, ValueError):
+            pass
         self.config.debug_view = self.debug_var.get()
         for name, v in self.orb_vars.items():
             orb = v["orb"]
