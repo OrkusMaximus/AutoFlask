@@ -1,12 +1,12 @@
 """
-autoFlask — автоматическое использование HP/MP фляг в PoE2.
-Realtime bars, drag-выбор orb, live preview, log, kill-switch F8.
+autoFlask v0.5 — PoE2 HP/MP flask automation.
+Two overlay windows (HP/MP fill) + in-app log + orb pick by click.
 """
 import sys
-import os
 import time
 import json
 import threading
+import queue
 from pathlib import Path
 from dataclasses import dataclass, asdict, field
 from typing import Optional, Tuple, List
@@ -15,11 +15,12 @@ import cv2
 import numpy as np
 import mss
 import pyautogui
+from PIL import Image, ImageDraw, ImageTk
 
 if sys.platform == "win32":
     import keyboard
 
-# ==================== Настройки ====================
+# ==================== Settings ====================
 
 @dataclass
 class OrbConfig:
@@ -41,11 +42,11 @@ class FlaskConfig:
     check_interval: float = 0.5
     cooldown: float = 0.0
     killswitch: str = "f8"
-    
+
     def save(self, path: str):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(asdict(self), f, indent=2, ensure_ascii=False)
-    
+
     @classmethod
     def load(cls, path: str) -> "FlaskConfig":
         with open(path, "r", encoding="utf-8") as f:
@@ -72,13 +73,13 @@ class FlaskConfig:
         cfg.killswitch = data.get("killswitch", cfg.killswitch)
         return cfg
 
-# ==================== Скриншот ====================
+# ==================== Screen capture ====================
 
 class ScreenCapture:
     def __init__(self, region: Optional[Tuple[int, int, int, int]] = None):
         self.sct = mss.mss()
         self.region = region
-    
+
     def grab(self) -> Optional[np.ndarray]:
         try:
             if self.region:
@@ -92,13 +93,13 @@ class ScreenCapture:
         except Exception:
             return None
 
-# ==================== Детектор orbs ====================
+# ==================== Orb detection ====================
 
 class OrbDetector:
     def __init__(self):
         self.last_pct: dict[str, float] = {"hp": 100.0, "mp": 100.0}
-    
-    def detect_circle(self, frame: np.ndarray, center: Tuple[int, int], 
+
+    def detect_circle(self, frame: np.ndarray, center: Tuple[int, int],
                      radius: int) -> Optional[Tuple[int, int, int]]:
         cx, cy = center
         r_min, r_max = max(10, radius - 20), radius + 20
@@ -107,7 +108,6 @@ class OrbDetector:
         roi = frame[y1:y2, x1:x2]
         if roi.size == 0:
             return None
-        
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         gray = cv2.GaussianBlur(gray, (9, 9), 2)
         circles = cv2.HoughCircles(gray, cv2.HOUGH_GRADIENT, dp=1.2, minDist=50,
@@ -116,8 +116,8 @@ class OrbDetector:
             c = circles[0][0]
             return (int(c[0]) + x1, int(c[1]) + y1, int(c[2]))
         return None
-    
-    def detect_fill_percent(self, frame: np.ndarray, center: Tuple[int, int], 
+
+    def detect_fill_percent(self, frame: np.ndarray, center: Tuple[int, int],
                            radius: int, orb: OrbConfig) -> float:
         cx, cy = center
         x1, y1 = max(0, cx - radius), max(0, cy - radius)
@@ -125,20 +125,17 @@ class OrbDetector:
         roi = frame[y1:y2, x1:x2]
         if roi.size == 0:
             return 0.0
-        
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
         lower = np.array([orb.hue_lower, orb.sat_min, orb.val_min])
         upper = np.array([orb.hue_upper, 255, 255])
         mask = cv2.inRange(hsv, lower, upper)
-        
         h, w = mask.shape
         circle_mask = np.zeros((h, w), dtype=np.uint8)
         cv2.circle(circle_mask, (cx - x1, cy - y1), radius, 255, -1)
-        
         filled = cv2.bitwise_and(mask, circle_mask)
         fill_ratio = np.count_nonzero(filled) / max(1, np.count_nonzero(circle_mask))
         return fill_ratio * 100.0
-    
+
     def update(self, frame: np.ndarray, config: FlaskConfig) -> Tuple[float, float]:
         if config.hp.enabled and config.hp.center:
             detected = self.detect_circle(frame, config.hp.center, config.hp.radius)
@@ -147,7 +144,6 @@ class OrbDetector:
                 config.hp.radius = detected[2]
             self.last_pct["hp"] = self.detect_fill_percent(
                 frame, config.hp.center, config.hp.radius, config.hp)
-        
         if config.mp.enabled and config.mp.center:
             detected = self.detect_circle(frame, config.mp.center, config.mp.radius)
             if detected:
@@ -155,10 +151,9 @@ class OrbDetector:
                 config.mp.radius = detected[2]
             self.last_pct["mp"] = self.detect_fill_percent(
                 frame, config.mp.center, config.mp.radius, config.mp)
-        
         return self.last_pct["hp"], self.last_pct["mp"]
 
-# ==================== Менеджер фляг ====================
+# ==================== Flask manager ====================
 
 class FlaskManager:
     def __init__(self, config: FlaskConfig):
@@ -166,289 +161,307 @@ class FlaskManager:
         self.last_use: dict[str, float] = {"hp": 0.0, "mp": 0.0}
         self.paused = False
         self.killswitch_active = False
-    
+
     def use_flask(self, which: str):
+        key = self.config.hp.key if which == "hp" else self.config.mp.key
         if sys.platform == "win32":
-            keyboard.press_and_release(self.config.hp.key if which == "hp" else self.config.mp.key)
+            keyboard.press_and_release(key)
         else:
-            pyautogui.press(self.config.hp.key if which == "hp" else self.config.mp.key)
-    
+            pyautogui.press(key)
+
     def check_and_use(self, hp_pct: float, mp_pct: float) -> List[str]:
         if self.paused or self.killswitch_active:
             return []
         now = time.time()
         actions = []
-        
         if self.config.hp.enabled and hp_pct < self.config.hp.threshold:
             if now - self.last_use["hp"] >= self.config.cooldown:
                 self.use_flask("hp")
                 self.last_use["hp"] = now
-                actions.append(f"HP {hp_pct:.0f}% -> {self.config.hp.key}")
-        
+                actions.append(f"HP {hp_pct:.0f}% < {self.config.hp.threshold}% -> key '{self.config.hp.key}'")
         if self.config.mp.enabled and mp_pct < self.config.mp.threshold:
             if now - self.last_use["mp"] >= self.config.cooldown:
                 self.use_flask("mp")
                 self.last_use["mp"] = now
-                actions.append(f"MP {mp_pct:.0f}% -> {self.config.mp.key}")
-        
+                actions.append(f"MP {mp_pct:.0f}% < {self.config.mp.threshold}% -> key '{self.config.mp.key}'")
         return actions
 
-# ==================== Главный движок ====================
+# ==================== Engine ====================
 
 class AutoFlaskEngine:
-    def __init__(self, config: FlaskConfig, on_action=None, on_status=None, on_frame=None):
+    def __init__(self, config: FlaskConfig):
         self.config = config
         self.capture = ScreenCapture(config.capture_region)
         self.detector = OrbDetector()
         self.manager = FlaskManager(config)
         self.running = False
         self.thread: Optional[threading.Thread] = None
-        self.on_action = on_action
-        self.on_status = on_status
-        self.on_frame = on_frame
-        self.last_frame: Optional[np.ndarray] = None
-    
+        self.events: "queue.Queue" = queue.Queue()
+
     def start(self):
         self.running = True
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
-    
+
     def stop(self):
         self.running = False
         if self.thread:
             self.thread.join(timeout=2.0)
-    
-    def pause(self):
-        self.manager.paused = True
-    
-    def resume(self):
-        self.manager.paused = False
-    
+
     def toggle_killswitch(self):
         self.manager.killswitch_active = not self.manager.killswitch_active
-    
+        return self.manager.killswitch_active
+
     def _loop(self):
         while self.running:
             try:
                 frame = self.capture.grab()
                 if frame is None:
+                    self.events.put(("error", "screen grab failed"))
                     time.sleep(1.0)
                     continue
-                self.last_frame = frame
                 hp_pct, mp_pct = self.detector.update(frame, self.config)
-                actions = self.manager.check_and_use(hp_pct, mp_pct)
-                
-                if self.on_status:
-                    self.on_status(hp_pct, mp_pct)
-                for action in actions:
-                    if self.on_action:
-                        self.on_action(action)
-                if self.on_frame:
-                    self.on_frame(frame)
-                
+                self.events.put(("status", (hp_pct, mp_pct)))
+                for action in self.manager.check_and_use(hp_pct, mp_pct):
+                    self.events.put(("action", action))
                 time.sleep(self.config.check_interval)
             except Exception as e:
-                if self.on_status:
-                    self.on_status(-1, -1, str(e))
+                self.events.put(("error", str(e)))
                 time.sleep(1.0)
+
+# ==================== Orb overlay window ====================
+
+class OrbOverlay:
+    """Small borderless window: circle filled from bottom + percent + threshold line."""
+
+    SIZE = 130
+
+    def __init__(self, root, title: str, color: Tuple[int, int, int]):
+        self.color = color
+        self.win = tk.Toplevel(root)
+        self.win.title(title)
+        self.win.configure(bg="#141414")
+        self.win.attributes("-topmost", True)
+        self.win.overrideredirect(True)
+        self.win.geometry(f"{self.SIZE}x{self.SIZE + 22}+30+30")
+        self.canvas = tk.Canvas(self.win, width=self.SIZE, height=self.SIZE,
+                                bg="#141414", highlightthickness=0)
+        self.canvas.pack()
+        self.label = tk.Label(self.win, text="--%", bg="#141414", fg="#e0e0e0",
+                              font=("Consolas", 11, "bold"))
+        self.label.pack()
+        self._photo = None
+
+    def move(self, x: int, y: int):
+        self.win.geometry(f"+{x}+{y}")
+
+    def render(self, pct: float, threshold: int):
+        s = self.SIZE
+        img = Image.new("RGBA", (s, s), (20, 20, 20, 255))
+        d = ImageDraw.Draw(img)
+        box = [4, 4, s - 4, s - 4]
+        mask = Image.new("L", (s, s), 0)
+        ImageDraw.Draw(mask).ellipse(box, fill=255)
+        fill = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+        fh = int((s - 8) * max(0.0, min(100.0, pct)) / 100)
+        if fh > 0:
+            ImageDraw.Draw(fill).rectangle([4, s - 4 - fh, s - 4, s - 4],
+                                           fill=self.color + (255,))
+        img.paste(fill, (0, 0), mask)
+        d.ellipse(box, outline=(150, 150, 150), width=3)
+        ty = 4 + int((s - 8) * (1 - threshold / 100))
+        d.line([6, ty, s - 6, ty], fill=(255, 210, 0), width=2)
+        self._photo = ImageTk.PhotoImage(img)
+        self.canvas.delete("all")
+        self.canvas.create_image(0, 0, image=self._photo, anchor="nw")
+        danger = pct < threshold
+        self.label.config(text=f"{pct:.0f}%", fg="#ff5252" if danger else "#e0e0e0")
 
 # ==================== GUI ====================
 
 def run_gui(config_path: str):
     import tkinter as tk
-    from tkinter import ttk, messagebox, colorchooser
-    
-    if Path(config_path).exists():
-        config = FlaskConfig.load(config_path)
-    else:
-        config = FlaskConfig()
-    
+    from tkinter import ttk, messagebox
+
+    config = FlaskConfig.load(config_path) if Path(config_path).exists() else FlaskConfig()
+    log_path = Path(config_path).parent / "autoFlask.log"
+
     root = tk.Tk()
-    root.title("autoFlask — PoE2")
-    root.geometry("800x900")
+    root.title("autoFlask - PoE2")
+    root.geometry("560x760")
     root.configure(bg="#1e1e1e")
-    
+
     style = ttk.Style()
     style.theme_use("clam")
     style.configure("TFrame", background="#1e1e1e")
     style.configure("TLabel", background="#1e1e1e", foreground="#e0e0e0")
     style.configure("TButton", background="#2d2d2d", foreground="#e0e0e0")
-    style.configure("TCheckbutton", background="#1e1e1e", foreground="#e0e0e0")
     style.map("TButton", background=[("active", "#3d3d3d")])
-    
+
     engine = AutoFlaskEngine(config)
-    
-    # Live preview
-    preview_label = tk.Label(root, bg="#000000")
-    preview_label.pack(pady=5)
-    
-    # Realtime bars
-    bars_frame = ttk.Frame(root)
-    bars_frame.pack(fill=tk.X, padx=10, pady=5)
-    
-    hp_bar = tk.Canvas(bars_frame, height=30, bg="#2d2d2d", highlightthickness=0)
-    hp_bar.pack(fill=tk.X, pady=2)
-    mp_bar = tk.Canvas(bars_frame, height=30, bg="#2d2d2d", highlightthickness=0)
-    mp_bar.pack(fill=tk.X, pady=2)
-    
-    def update_bar(canvas, pct, color_safe, color_warn, color_danger):
-        canvas.delete("all")
-        width = canvas.winfo_width() or 780
-        fill_width = int(width * pct / 100)
-        if pct > 60:
-            color = color_safe
-        elif pct > 30:
-            color = color_warn
-        else:
-            color = color_danger
-        canvas.create_rectangle(0, 0, fill_width, 30, fill=color, outline="")
-        canvas.create_text(width//2, 15, text=f"{pct:.1f}%", fill="#ffffff", font=("Segoe UI", 10, "bold"))
-    
-    # Status
-    status_label = tk.Label(root, text="HP: --%  MP: --%", font=("Segoe UI", 12),
-                           bg="#1e1e1e", fg="#4fc3f7")
-    status_label.pack()
-    
-    # Log
-    log_text = tk.Text(root, height=6, bg="#2d2d2d", fg="#e0e0e0", wrap=tk.WORD)
-    log_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
-    
-    def on_status(hp, mp, err=None):
-        if err:
-            status_label.config(text=f"ERROR: {err}", fg="#ff5252")
-        else:
-            status_label.config(text=f"HP: {hp:.1f}%  MP: {mp:.1f}%", fg="#4fc3f7")
-            update_bar(hp_bar, hp, "#4caf50", "#ff9800", "#f44336")
-            update_bar(mp_bar, mp, "#2196f3", "#ff9800", "#f44336")
-    
-    def on_action(action):
-        log_text.insert(tk.END, f"[{time.strftime('%H:%M:%S')}] {action}\n")
+    overlays: dict[str, OrbOverlay] = {}
+
+    def log_line(msg: str):
+        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+        log_text.insert(tk.END, line + "\n")
         log_text.see(tk.END)
-    
-    def on_frame(frame):
-        # Конвертировать BGR -> RGB для tkinter
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        # Уменьшить для превью
-        h, w = rgb.shape[:2]
-        scale = min(400/w, 300/h)
-        new_w, new_h = int(w*scale), int(h*scale)
-        rgb = cv2.resize(rgb, (new_w, new_h))
-        photo = tk.PhotoImage(data=cv2.imencode('.png', rgb)[1].tobytes())
-        preview_label.config(image=photo)
-        preview_label.photo = photo  # keep reference
-    
-    engine.on_status = on_status
-    engine.on_action = on_action
-    engine.on_frame = on_frame
-    
-    # HP settings
-    hp_frame = ttk.LabelFrame(root, text="HP Flask", padding=10)
-    hp_frame.pack(fill=tk.X, padx=10, pady=5)
-    
-    hp_enabled = tk.BooleanVar(value=config.hp.enabled)
-    ttk.Checkbutton(hp_frame, text="Enabled", variable=hp_enabled).pack(anchor=tk.W)
-    
-    hp_thresh = tk.IntVar(value=config.hp.threshold)
-    ttk.Label(hp_frame, text="Threshold:").pack(anchor=tk.W)
-    hp_scale = ttk.Scale(hp_frame, from_=0, to=100, variable=hp_thresh, orient=tk.HORIZONTAL)
-    hp_scale.pack(fill=tk.X)
-    hp_thresh_label = ttk.Label(hp_frame, text=f"{config.hp.threshold}%")
-    hp_thresh_label.pack()
-    
-    def update_hp_thresh(val):
-        hp_thresh_label.config(text=f"{int(float(val))}%")
-    hp_scale.config(command=update_hp_thresh)
-    
-    hp_key = tk.StringVar(value=config.hp.key)
-    ttk.Label(hp_frame, text="Key:").pack(anchor=tk.W)
-    ttk.Entry(hp_frame, textvariable=hp_key, width=5).pack(anchor=tk.W)
-    
-    # MP settings
-    mp_frame = ttk.LabelFrame(root, text="MP Flask", padding=10)
-    mp_frame.pack(fill=tk.X, padx=10, pady=5)
-    
-    mp_enabled = tk.BooleanVar(value=config.mp.enabled)
-    ttk.Checkbutton(mp_frame, text="Enabled", variable=mp_enabled).pack(anchor=tk.W)
-    
-    mp_thresh = tk.IntVar(value=config.mp.threshold)
-    ttk.Label(mp_frame, text="Threshold:").pack(anchor=tk.W)
-    mp_scale = ttk.Scale(mp_frame, from_=0, to=100, variable=mp_thresh, orient=tk.HORIZONTAL)
-    mp_scale.pack(fill=tk.X)
-    mp_thresh_label = ttk.Label(mp_frame, text=f"{config.mp.threshold}%")
-    mp_thresh_label.pack()
-    
-    def update_mp_thresh(val):
-        mp_thresh_label.config(text=f"{int(float(val))}%")
-    mp_scale.config(command=update_mp_thresh)
-    
-    mp_key = tk.StringVar(value=config.mp.key)
-    ttk.Label(mp_frame, text="Key:").pack(anchor=tk.W)
-    ttk.Entry(mp_frame, textvariable=mp_key, width=5).pack(anchor=tk.W)
-    
-    # Buttons
+        try:
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
+
+    # ---- LOG (in-app) ----
+    log_frame = ttk.LabelFrame(root, text="Log", padding=5)
+    log_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
+    log_text = tk.Text(log_frame, height=14, bg="#141414", fg="#b8e986",
+                       wrap=tk.WORD, font=("Consolas", 9))
+    log_text.pack(fill=tk.BOTH, expand=True)
+
+    # ---- status ----
+    status_label = tk.Label(root, text="Stopped", font=("Segoe UI", 12),
+                            bg="#1e1e1e", fg="#4fc3f7")
+    status_label.pack()
+
+    # ---- orb settings ----
+    def orb_panel(name: str, orb: OrbConfig, title: str):
+        frame = ttk.LabelFrame(root, text=title, padding=8)
+        frame.pack(fill=tk.X, padx=10, pady=4)
+        enabled = tk.BooleanVar(value=orb.enabled)
+        ttk.Checkbutton(frame, text="Enabled", variable=enabled).pack(side=tk.LEFT)
+        thresh = tk.IntVar(value=orb.threshold)
+        ttk.Label(frame, text="Threshold:").pack(side=tk.LEFT, padx=(10, 2))
+        ttk.Scale(frame, from_=0, to=100, variable=thresh).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tlabel = ttk.Label(frame, text=f"{orb.threshold}%")
+        tlabel.pack(side=tk.LEFT, padx=4)
+        thresh.trace_add("write", lambda *a: tlabel.config(text=f"{thresh.get()}%"))
+        key = tk.StringVar(value=orb.key)
+        ttk.Label(frame, text="Key:").pack(side=tk.LEFT, padx=(10, 2))
+        ttk.Entry(frame, textvariable=key, width=4).pack(side=tk.LEFT)
+        center_txt = ttk.Label(frame, text=str(orb.center or "not set"))
+        center_txt.pack(side=tk.LEFT, padx=10)
+
+        def pick():
+            status_label.config(text=f"Pick {name}: click the orb in 3 sec...", fg="#ffb74d")
+            root.after(3000, _do_pick)
+
+        def _do_pick():
+            pos = pyautogui.position()
+            orb.center = (pos.x, pos.y)
+            center_txt.config(text=str(orb.center))
+            status_label.config(text=f"{name} center set: {orb.center}", fg="#4fc3f7")
+            log_line(f"{name} center set to {orb.center}")
+
+        ttk.Button(frame, text="Pick", width=6, command=pick).pack(side=tk.LEFT, padx=6)
+
+        def apply():
+            orb.enabled = enabled.get()
+            orb.threshold = thresh.get()
+            orb.key = key.get()
+        return apply
+
+    apply_hp = orb_panel("HP", config.hp, "HP Flask (red)")
+    apply_mp = orb_panel("MP", config.mp, "MP Flask (blue)")
+
+    # ---- buttons ----
     btn_frame = ttk.Frame(root)
-    btn_frame.pack(fill=tk.X, padx=10, pady=5)
-    
-    def apply_settings():
-        config.hp.enabled = hp_enabled.get()
-        config.hp.threshold = hp_thresh.get()
-        config.hp.key = hp_key.get()
-        config.mp.enabled = mp_enabled.get()
-        config.mp.threshold = mp_thresh.get()
-        config.mp.key = mp_key.get()
-    
+    btn_frame.pack(fill=tk.X, padx=10, pady=6)
+
+    def ensure_overlays():
+        if "hp" not in overlays:
+            overlays["hp"] = OrbOverlay(root, "HP", (220, 40, 40))
+            overlays["hp"].move(30, 30)
+        if "mp" not in overlays:
+            overlays["mp"] = OrbOverlay(root, "MP", (40, 90, 220))
+            overlays["mp"].move(30, 200)
+
     def start():
-        apply_settings()
+        apply_hp(); apply_mp()
+        ensure_overlays()
         engine.start()
         btn_start.config(state=tk.DISABLED)
         btn_stop.config(state=tk.NORMAL)
-    
+        log_line("START")
+
     def stop():
         engine.stop()
         btn_start.config(state=tk.NORMAL)
         btn_stop.config(state=tk.DISABLED)
-    
-    def toggle_killswitch():
-        engine.toggle_killswitch()
-        btn_kill.config(text="KILL: ON" if engine.manager.killswitch_active else "KILL: OFF")
-    
+        status_label.config(text="Stopped")
+        log_line("STOP")
+
+    def toggle_kill():
+        active = engine.toggle_killswitch()
+        btn_kill.config(text="KILL: ON" if active else "KILL: OFF")
+        log_line(f"KILL {'ON' if active else 'OFF'}")
+
     def save_config():
-        apply_settings()
+        apply_hp(); apply_mp()
         config.save(config_path)
-        messagebox.showinfo("autoFlask", "Config saved")
-    
+        log_line(f"Config saved: {config_path}")
+
     btn_start = ttk.Button(btn_frame, text="START", command=start)
-    btn_start.pack(side=tk.LEFT, padx=5)
+    btn_start.pack(side=tk.LEFT, padx=4)
     btn_stop = ttk.Button(btn_frame, text="STOP", command=stop, state=tk.DISABLED)
-    btn_stop.pack(side=tk.LEFT, padx=5)
-    btn_kill = ttk.Button(btn_frame, text="KILL: OFF", command=toggle_killswitch)
-    btn_kill.pack(side=tk.LEFT, padx=5)
-    ttk.Button(btn_frame, text="Save Config", command=save_config).pack(side=tk.LEFT, padx=5)
-    
-    # Killswitch hotkey (Windows only)
+    btn_stop.pack(side=tk.LEFT, padx=4)
+    btn_kill = ttk.Button(btn_frame, text="KILL: OFF", command=toggle_kill)
+    btn_kill.pack(side=tk.LEFT, padx=4)
+    ttk.Button(btn_frame, text="Save Config", command=save_config).pack(side=tk.LEFT, padx=4)
+
+    # ---- event pump from worker thread ----
+    def pump():
+        try:
+            while True:
+                kind, payload = engine.events.get_nowait()
+                if kind == "status":
+                    hp, mp = payload
+                    status_label.config(text=f"HP: {hp:.1f}%   MP: {mp:.1f}%", fg="#4fc3f7")
+                    if "hp" in overlays:
+                        overlays["hp"].render(hp, config.hp.threshold)
+                    if "mp" in overlays:
+                        overlays["mp"].render(mp, config.mp.threshold)
+                elif kind == "action":
+                    log_line(payload)
+                elif kind == "error":
+                    log_line(f"ERROR: {payload}")
+                    status_label.config(text=f"ERROR: {payload}", fg="#ff5252")
+        except queue.Empty:
+            pass
+        root.after(150, pump)
+
     if sys.platform == "win32":
-        keyboard.add_hotkey(config.killswitch, toggle_killswitch)
-    
+        keyboard.add_hotkey(config.killswitch, toggle_kill)
+
     root.protocol("WM_DELETE_WINDOW", lambda: (engine.stop(), root.destroy()))
+    log_line("autoFlask started. Set orb centers with Pick, then START.")
+    pump()
     root.mainloop()
 
 # ==================== CLI ====================
 
 def main():
     import argparse
-    parser = argparse.ArgumentParser(description="autoFlask — авто-фляги PoE2")
-    parser.add_argument("--config", default="config.json", help="путь к config.json")
-    parser.add_argument("--init", action="store_true", help="создать config.json")
+    parser = argparse.ArgumentParser(description="autoFlask - PoE2")
+    parser.add_argument("--config", default="config.json")
+    parser.add_argument("--init", action="store_true")
+    parser.add_argument("--set-center", nargs=2, metavar=("ORB", "X Y"))
     args = parser.parse_args()
-    
     config_path = Path(args.config)
-    
+
     if args.init:
-        config = FlaskConfig()
-        config.save(str(config_path))
+        FlaskConfig().save(str(config_path))
         print(f"Config created: {config_path}")
         return
-    
+    if args.set_center:
+        orb_name, coords = args.set_center
+        if orb_name not in ("hp", "mp"):
+            print("orb must be hp or mp"); return
+        x, y = map(int, coords.split())
+        cfg = FlaskConfig.load(str(config_path)) if config_path.exists() else FlaskConfig()
+        getattr(cfg, orb_name).center = (x, y)
+        cfg.save(str(config_path))
+        print(f"Set {orb_name} center to ({x}, {y})")
+        return
     run_gui(str(config_path))
 
 if __name__ == "__main__":
