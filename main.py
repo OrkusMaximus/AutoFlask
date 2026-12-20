@@ -22,12 +22,13 @@ import traceback
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
 from typing import Optional, Tuple, List
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
 import mss
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 from PIL import Image, ImageTk
 
 if sys.platform == "win32":
@@ -147,8 +148,8 @@ class FlaskConfig:
         region_fx=MP_REGION[0], region_fy=MP_REGION[1],
         region_fw=MP_REGION[2], region_fh=MP_REGION[3],
         orb_fx=MP_ORB[0], orb_fy=MP_ORB[1]))
-    check_interval: float = 0.5
-    confirm_reads: int = 3        # N consecutive successful reads before pressing
+    check_interval: float = 0.3
+    confirm_reads: int = 1        # N consecutive successful reads before pressing (1 = instant)
     killswitch: str = "f8"
     debug_view: bool = False
 
@@ -389,10 +390,100 @@ class GuiApp:
         self.logic = FlaskLogic(config)
         self.debug_view: Optional[DebugView] = None
 
+        self._build_menu()
         self._build_ui()
         self._diagnose()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._pump()
+
+    # ---- Menu bar ----
+
+    def _build_menu(self):
+        mb = tk.Menu(self.root, bg="#161b22", fg="#c9d1d9",
+                     activebackground="#30363d", activeforeground="#58a6ff",
+                     tearoff=0, borderwidth=0)
+        self.root.config(menu=mb)
+
+        # File menu
+        m_file = tk.Menu(mb, tearoff=0, bg="#161b22", fg="#c9d1d9",
+                         activebackground="#30363d", activeforeground="#58a6ff")
+        m_file.add_command(label="Save config", command=self._save_config, accelerator="Ctrl+S")
+        m_file.add_command(label="Load config...", command=self._load_config, accelerator="Ctrl+O")
+        m_file.add_separator()
+        m_file.add_command(label="Exit", command=self._on_close)
+        mb.add_cascade(label="File", menu=m_file)
+
+        # Profile menu (resolution presets)
+        m_prof = tk.Menu(mb, tearoff=0, bg="#161b22", fg="#c9d1d9",
+                         activebackground="#30363d", activeforeground="#58a6ff")
+        for label, (w, h) in [("2560x1440 (QHD)", (2560, 1440)),
+                              ("1920x1080 (FHD)", (1920, 1080)),
+                              ("3440x1440 (UWQHD)", (3440, 1440)),
+                              ("1600x900", (1600, 900)),
+                              ("1280x720", (1280, 720))]:
+            m_prof.add_command(label=label, command=lambda w=w, h=h: self._apply_resolution(w, h))
+        mb.add_cascade(label="Profile", menu=m_prof)
+
+        # View menu
+        m_view = tk.Menu(mb, tearoff=0, bg="#161b22", fg="#c9d1d9",
+                         activebackground="#30363d", activeforeground="#58a6ff")
+        m_view.add_command(label="Toggle Debug view", command=self._toggle_debug, accelerator="Ctrl+D")
+        m_view.add_command(label="Clear log", command=lambda: self.log_text.delete("1.0", tk.END))
+        mb.add_cascade(label="View", menu=m_view)
+
+        # Help menu
+        m_help = tk.Menu(mb, tearoff=0, bg="#161b22", fg="#c9d1d9",
+                         activebackground="#30363d", activeforeground="#58a6ff")
+        m_help.add_command(label="About", command=self._show_about)
+        mb.add_cascade(label="Help", menu=m_help)
+
+        # Keyboard shortcuts
+        self.root.bind("<Control-s>", lambda e: self._save_config())
+        self.root.bind("<Control-o>", lambda e: self._load_config())
+        self.root.bind("<Control-d>", lambda e: self._toggle_debug())
+
+    def _save_config(self):
+        self._apply_panel_values()
+        self.config.save(CONFIG_PATH)
+        self.log(f"Config saved: {CONFIG_PATH}")
+
+    def _load_config(self):
+        path = filedialog.askopenfilename(initialdir=str(_app_dir()),
+                                          filetypes=[("JSON", "*.json"), ("All", "*.*")])
+        if not path:
+            return
+        try:
+            new_cfg = FlaskConfig.load(Path(path))
+            self.config = new_cfg
+            self.logic = FlaskLogic(new_cfg)
+            self._sync_ui_from_config()
+            self.log(f"Config loaded: {path}")
+        except Exception as e:
+            messagebox.showerror("Load config", str(e))
+
+    def _apply_resolution(self, w: int, h: int):
+        self.log(f"Profile applied: {w}x{h} (regions are fractional, auto-adapt)")
+
+    def _toggle_debug(self):
+        self.debug_var.set(not self.debug_var.get())
+
+    def _show_about(self):
+        messagebox.showinfo("About autoFlask",
+                            f"autoFlask v{APP_VERSION}\n\n"
+                            "PoE2 flask automation via OCR.\n"
+                            "Reads HP/MP digits, presses flask keys on threshold.\n\n"
+                            "Anti-spam: HUD-presence check + confirm reads.\n"
+                            "Debug view shows what OCR sees.")
+
+    def _sync_ui_from_config(self):
+        for name, v in self.orb_vars.items():
+            orb = getattr(self.config, name)
+            v["enabled"].set(orb.enabled)
+            v["threshold"].set(orb.threshold)
+            v["key"].set(orb.key)
+        self.confirm_var.set(self.config.confirm_reads)
+        self.interval_var.set(self.config.check_interval)
+        self.debug_var.set(self.config.debug_view)
 
     # ---- UI construction ----
 
@@ -427,8 +518,12 @@ class GuiApp:
         # options
         opt = ttk.LabelFrame(self.root, text="Options", padding=10)
         opt.pack(fill=tk.X, padx=10, pady=5)
-        self.confirm_var = tk.IntVar(value=self.config.confirm_reads)
+        ttk.Label(opt, text="Check interval (sec):").pack(side=tk.LEFT)
+        self.interval_var = tk.DoubleVar(value=self.config.check_interval)
+        ttk.Spinbox(opt, from_=0.1, to=3.0, increment=0.1, textvariable=self.interval_var,
+                    width=5).pack(side=tk.LEFT, padx=(4, 15))
         ttk.Label(opt, text="Confirm reads (anti-spam):").pack(side=tk.LEFT)
+        self.confirm_var = tk.IntVar(value=self.config.confirm_reads)
         ttk.Spinbox(opt, from_=1, to=10, textvariable=self.confirm_var, width=4).pack(side=tk.LEFT, padx=6)
         self.debug_var = tk.BooleanVar(value=self.config.debug_view)
         ttk.Checkbutton(opt, text="Debug view (show what OCR sees)",
@@ -496,6 +591,10 @@ class GuiApp:
     # ---- controls ----
 
     def _apply_panel_values(self):
+        try:
+            self.config.check_interval = max(0.1, min(3.0, float(self.interval_var.get())))
+        except (tk.TclError, ValueError):
+            pass
         self.config.confirm_reads = max(1, self.confirm_var.get())
         self.config.debug_view = self.debug_var.get()
         for name, v in self.orb_vars.items():
@@ -512,7 +611,7 @@ class GuiApp:
         self.thread.start()
         self.btn_start.config(state="disabled")
         self.btn_stop.config(state="normal")
-        self.log(f"START (confirm_reads={self.config.confirm_reads}, "
+        self.log(f"START (interval={self.config.check_interval}s, confirm_reads={self.config.confirm_reads}, "
                  f"debug={'on' if self.config.debug_view else 'off'})")
 
     def stop(self):
@@ -541,41 +640,57 @@ class GuiApp:
 
     def _loop(self):
         import pytesseract  # noqa: ensure import inside thread context is fine
-        while self.running:
-            try:
-                frame = self.capture.grab_full()
-                if frame is None:
-                    self.events.put(("error", "screen grab failed"))
+        # Parallel OCR: HP and MP regions are read concurrently (tesseract spawn is the
+        # bottleneck ~400ms/call; parallel cuts the cycle from ~800ms to ~450ms).
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            while self.running:
+                try:
+                    frame = self.capture.grab_full()
+                    if frame is None:
+                        self.events.put(("error", "screen grab failed"))
+                        time.sleep(1.0)
+                        continue
+                    self.last_frame = frame
+                    screen = self._screen()
+
+                    # HUD presence check first (cheap, no OCR) for enabled orbs
+                    todo = []
+                    readings = {}
+                    for name in ("hp", "mp"):
+                        orb = getattr(self.config, name)
+                        if not orb.enabled:
+                            readings[name] = None
+                            continue
+                        if not hud_present(frame, orb, screen):
+                            readings[name] = None
+                            self.events.put(("log", f"{name.upper()}: HUD absent (loading/transition)"))
+                            continue
+                        todo.append(name)
+
+                    # Parallel OCR of all enabled+present regions
+                    futures = {name: pool.submit(self.engine.read, frame, getattr(self.config, name), screen, name)
+                               for name in todo}
+                    pcts = {}
+                    for name, fut in futures.items():
+                        try:
+                            r = fut.result()
+                        except Exception:
+                            r = None
+                        readings[name] = r
+                        if r:
+                            pcts[name] = r[0] / r[1] * 100
+                            action = self.logic.process(name, r)
+                            if action:
+                                self.events.put(("action", action))
+                                self.logic.press(getattr(self.config, name).key)
+                        else:
+                            self.logic.process(name, None)
+
+                    self.events.put(("readings", readings, pcts, frame, screen))
+                    time.sleep(self.config.check_interval)
+                except Exception as e:
+                    self.events.put(("error", f"{e}\n{traceback.format_exc()}"))
                     time.sleep(1.0)
-                    continue
-                self.last_frame = frame
-                screen = self._screen()
-                readings = {}
-                pcts = {}
-                for name in ("hp", "mp"):
-                    orb = getattr(self.config, name)
-                    if not orb.enabled:
-                        readings[name] = None
-                        continue
-                    if not hud_present(frame, orb, screen):
-                        readings[name] = None
-                        self.events.put(("log", f"{name.upper()}: HUD absent (loading/transition)"))
-                        continue
-                    r = self.engine.read(frame, orb, screen, name)
-                    readings[name] = r
-                    if r:
-                        pcts[name] = r[0] / r[1] * 100
-                        action = self.logic.process(name, r)
-                        if action:
-                            self.events.put(("action", action))
-                            self.logic.press(getattr(self.config, name).key)
-                    else:
-                        self.logic.process(name, None)
-                self.events.put(("readings", readings, pcts, frame, screen))
-                time.sleep(self.config.check_interval)
-            except Exception as e:
-                self.events.put(("error", f"{e}\n{traceback.format_exc()}"))
-                time.sleep(1.0)
 
     # ---- event pump ----
 
