@@ -33,6 +33,8 @@ class OrbConfig:
     threshold: int = 50
     key: str = "1"
     center: Optional[Tuple[int, int]] = None
+    fx: float = 0.0  # anchor as fraction of screen width
+    fy: float = 0.0  # anchor as fraction of screen height
     radius: int = 40
     text_region: Optional[Tuple[int, int, int, int]] = None  # region above orb for OCR
     hue_lower: int = 0
@@ -40,23 +42,25 @@ class OrbConfig:
     sat_min: int = 100
     val_min: int = 100
 
-# Verified defaults on real PoE2 HUD (2559x1439); Pick adjusts if resolution differs
-DEFAULT_HP_CENTER = (175, 1318)
-DEFAULT_HP_TEXT = (100, 1090, 200, 30)
-DEFAULT_MP_CENTER = (2382, 1318)
-DEFAULT_MP_TEXT = (2280, 1085, 280, 35)
+# Orb anchor fractions (verified on real PoE2 HUD 2559x1439) — resolution-independent
+HP_FX, HP_FY = 0.0684, 0.9159
+MP_FX, MP_FY = 0.9308, 0.9159
+# Text block offsets as fractions of resolution (digits sit above orb center)
+TEXT_DY = 0.148
+TEXT_DX = 0.0098
+TEXT_W = 0.11
+TEXT_H = 0.021
 
 @dataclass
 class FlaskConfig:
     capture_region: Optional[Tuple[int, int, int, int]] = None
-    hp: OrbConfig = field(default_factory=lambda: OrbConfig(
-        key="1", center=DEFAULT_HP_CENTER, text_region=DEFAULT_HP_TEXT))
-    mp: OrbConfig = field(default_factory=lambda: OrbConfig(
-        key="2", center=DEFAULT_MP_CENTER, text_region=DEFAULT_MP_TEXT,
-        hue_lower=100, hue_upper=130))
+    hp: OrbConfig = field(default_factory=lambda: OrbConfig(key="1", fx=HP_FX, fy=HP_FY))
+    mp: OrbConfig = field(default_factory=lambda: OrbConfig(key="2", fx=MP_FX, fy=MP_FY,
+                                                           hue_lower=100, hue_upper=130))
     check_interval: float = 0.5
     cooldown: float = 0.0
     killswitch: str = "f8"
+    resolution: str = "Auto"
 
     def save(self, path: str):
         with open(path, "w", encoding="utf-8") as f:
@@ -78,6 +82,10 @@ class FlaskConfig:
                 orb.key = orb_data.get("key", orb.key)
                 if orb_data.get("center"):
                     orb.center = tuple(orb_data["center"])
+                if orb_data.get("fx") is not None:
+                    orb.fx = orb_data["fx"]
+                if orb_data.get("fy") is not None:
+                    orb.fy = orb_data["fy"]
                 if orb_data.get("text_region"):
                     orb.text_region = tuple(orb_data["text_region"])
                 orb.radius = orb_data.get("radius", orb.radius)
@@ -88,6 +96,7 @@ class FlaskConfig:
         cfg.check_interval = data.get("check_interval", cfg.check_interval)
         cfg.cooldown = data.get("cooldown", cfg.cooldown)
         cfg.killswitch = data.get("killswitch", cfg.killswitch)
+        cfg.resolution = data.get("resolution", cfg.resolution)
         return cfg
 
 # ==================== Tesseract path ====================
@@ -106,12 +115,41 @@ def setup_tesseract():
         return True
     return False
 
-# ==================== Screen capture ====================
+def resolve_screen_size(config: FlaskConfig) -> Tuple[int, int]:
+    """Screen size to use: explicit resolution from config, else primary monitor."""
+    res = config.resolution
+    if res and res != "Auto":
+        try:
+            w, h = res.split("x")
+            return int(w), int(h)
+        except ValueError:
+            pass
+    try:
+        with mss.mss() as sct:
+            m = sct.monitors[1]
+            return m["width"], m["height"]
+    except Exception:
+        return 1920, 1080
+
+
+def apply_resolution(config: FlaskConfig, screen: Tuple[int, int]) -> None:
+    """Recompute orb centers and OCR text regions from fractions for given screen size."""
+    w, h = screen
+    for orb in (config.hp, config.mp):
+        orb.center = (int(w * orb.fx), int(h * orb.fy))
+        orb.text_region = (int(w * orb.fx - w * TEXT_DX),
+                           int(h * orb.fy - h * TEXT_DY),
+                           int(w * TEXT_W),
+                           int(h * TEXT_H))
 
 class ScreenCapture:
     def __init__(self, region: Optional[Tuple[int, int, int, int]] = None):
         self.sct = mss.mss()
         self.region = region
+
+    def resolution(self) -> Tuple[int, int]:
+        m = self.sct.monitors[1]
+        return m["width"], m["height"]
 
     def grab(self) -> Optional[np.ndarray]:
         try:
@@ -298,9 +336,12 @@ def run_gui(config_path: str):
     config = FlaskConfig.load(config_path) if Path(config_path).exists() else FlaskConfig()
     log_path = Path(config_path).parent / "autoFlask.log"
 
+    screen = resolve_screen_size(config)
+    apply_resolution(config, screen)
+
     root = tk.Tk()
     root.title("autoFlask - PoE2")
-    root.geometry("560x760")
+    root.geometry("560x820")
     root.configure(bg="#1e1e1e")
 
     style = ttk.Style()
@@ -335,6 +376,25 @@ def run_gui(config_path: str):
                             bg="#1e1e1e", fg="#4fc3f7")
     status_label.pack()
 
+    # ---- resolution menu ----
+    RES_OPTIONS = ["Auto", "1920x1080", "2560x1440", "2559x1439", "1280x720", "1600x900", "3440x1440"]
+    res_frame = ttk.LabelFrame(root, text="Resolution", padding=6)
+    res_frame.pack(fill=tk.X, padx=10, pady=4)
+    res_var = tk.StringVar(value=config.resolution if config.resolution in RES_OPTIONS else "Auto")
+    res_combo = ttk.Combobox(res_frame, textvariable=res_var, values=RES_OPTIONS,
+                             state="readonly", width=14)
+    res_combo.pack(side=tk.LEFT)
+    res_info = ttk.Label(res_frame, text=f"current: {screen[0]}x{screen[1]}")
+    res_info.pack(side=tk.LEFT, padx=10)
+
+    def apply_res(*_args):
+        apply_resolution(config, screen)
+        center_hp_txt.config(text=str(config.hp.center))
+        center_mp_txt.config(text=str(config.mp.center))
+        log_line(f"Resolution applied: {res_var.get()} -> {screen[0]}x{screen[1]}")
+
+    res_combo.bind("<<ComboboxSelected>>", apply_res)
+
     # ---- orb settings ----
     def orb_panel(name: str, orb: OrbConfig, title: str):
         frame = ttk.LabelFrame(root, text=title, padding=8)
@@ -360,9 +420,11 @@ def run_gui(config_path: str):
         def _do_pick():
             pos = pyautogui.position()
             orb.center = (pos.x, pos.y)
-            # Auto-set text_region: 150px above orb, 200px wide, 40px tall
-            # Verified offsets on real PoE2 HUD: text sits ~228px above orb center
-            orb.text_region = (pos.x - 80, pos.y - 230, 240, 40)
+            # Pick overrides fraction anchors too
+            orb.fx = pos.x / screen[0]
+            orb.fy = pos.y / screen[1]
+            orb.text_region = (pos.x - int(screen[0] * TEXT_DX), pos.y - int(screen[1] * TEXT_DY),
+                               int(screen[0] * TEXT_W), int(screen[1] * TEXT_H))
             center_txt.config(text=str(orb.center))
             status_label.config(text=f"{name} center set: {orb.center}", fg="#4fc3f7")
             log_line(f"{name} center set to {orb.center}, text_region={orb.text_region}")
@@ -413,6 +475,7 @@ def run_gui(config_path: str):
 
     def save_config():
         apply_hp(); apply_mp()
+        config.resolution = res_var.get()
         config.save(config_path)
         log_line(f"Config saved: {config_path}")
         messagebox.showinfo("Saved", f"Config saved to {config_path}")
