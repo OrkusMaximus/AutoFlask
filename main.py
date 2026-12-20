@@ -191,20 +191,22 @@ class OCRCDetector:
             return int(match.group(1)), int(match.group(2))
         return None
 
-    def update(self, frame: np.ndarray, config: FlaskConfig) -> Tuple[float, float]:
-        # HP: OCR text_region above orb
-        if config.hp.enabled and config.hp.text_region:
-            nums = self.extract_numbers(frame, config.hp.text_region)
-            if nums:
-                cur, mx = nums
-                self.last_pct["hp"] = (cur / mx * 100) if mx > 0 else 0.0
-        # MP: OCR text_region above orb
-        if config.mp.enabled and config.mp.text_region:
-            nums = self.extract_numbers(frame, config.mp.text_region)
-            if nums:
-                cur, mx = nums
-                self.last_pct["mp"] = (cur / mx * 100) if mx > 0 else 0.0
-        return self.last_pct["hp"], self.last_pct["mp"]
+    def update(self, frame: np.ndarray, config: FlaskConfig) -> dict:
+        """Returns {'hp': (cur, mx, pct) | None, 'mp': ...}."""
+        res = {}
+        for name, orb in (("hp", config.hp), ("mp", config.mp)):
+            if orb.enabled and orb.text_region:
+                nums = self.extract_numbers(frame, orb.text_region)
+                if nums:
+                    cur, mx = nums
+                    pct = (cur / mx * 100) if mx > 0 else 0.0
+                    self.last_pct[name] = pct
+                    res[name] = (cur, mx, pct)
+                else:
+                    res[name] = None
+            else:
+                res[name] = None
+        return res
 
 # ==================== Flask manager ====================
 
@@ -273,8 +275,21 @@ class AutoFlaskEngine:
                     self.events.put(("error", "screen grab failed"))
                     time.sleep(1.0)
                     continue
-                hp_pct, mp_pct = self.detector.update(frame, self.config)
-                self.events.put(("status", (hp_pct, mp_pct)))
+                res = self.detector.update(frame, self.config)
+                hp = res["hp"]
+                mp = res["mp"]
+                hp_pct = hp[2] if hp else self.detector.last_pct["hp"]
+                mp_pct = mp[2] if mp else self.detector.last_pct["mp"]
+                self.events.put(("status", hp_pct, mp_pct))
+                # Detailed per-check log (for verification)
+                if hp:
+                    self.events.put(("log", f"HP: {hp[0]}/{hp[1]} = {hp[2]:.1f}% (порог {self.config.hp.threshold}%)"))
+                else:
+                    self.events.put(("log", "HP: OCR не распознан"))
+                if mp:
+                    self.events.put(("log", f"MP: {mp[0]}/{mp[1]} = {mp[2]:.1f}% (порог {self.config.mp.threshold}%)"))
+                else:
+                    self.events.put(("log", "MP: OCR не распознан"))
                 for action in self.manager.check_and_use(hp_pct, mp_pct):
                     self.events.put(("action", action))
                 time.sleep(self.config.check_interval)
@@ -492,19 +507,22 @@ def run_gui(config_path: str):
     def pump():
         try:
             while True:
-                kind, payload = engine.events.get_nowait()
+                ev = engine.events.get_nowait()
+                kind = ev[0]
                 if kind == "status":
-                    hp, mp = payload
+                    hp, mp = ev[1], ev[2]
                     status_label.config(text=f"HP: {hp:.1f}%   MP: {mp:.1f}%", fg="#4fc3f7")
                     if "hp" in overlays:
                         overlays["hp"].render(hp, config.hp.threshold)
                     if "mp" in overlays:
                         overlays["mp"].render(mp, config.mp.threshold)
+                elif kind == "log":
+                    log_line(ev[1])
                 elif kind == "action":
-                    log_line(payload)
+                    log_line(ev[1])
                 elif kind == "error":
-                    log_line(f"ERROR: {payload}")
-                    status_label.config(text=f"ERROR: {payload}", fg="#ff5252")
+                    log_line(f"ERROR: {ev[1]}")
+                    status_label.config(text=f"ERROR: {ev[1]}", fg="#ff5252")
         except queue.Empty:
             pass
         root.after(150, pump)
