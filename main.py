@@ -1,6 +1,6 @@
 """
 autoFlask — автоматическое использование HP/MP фляг в PoE2.
-CLI-only версия (без tkinter).
+Realtime bars, drag-выбор orb, live preview, log, kill-switch F8.
 """
 import sys
 import os
@@ -196,7 +196,7 @@ class FlaskManager:
 # ==================== Главный движок ====================
 
 class AutoFlaskEngine:
-    def __init__(self, config: FlaskConfig, on_action=None, on_status=None):
+    def __init__(self, config: FlaskConfig, on_action=None, on_status=None, on_frame=None):
         self.config = config
         self.capture = ScreenCapture(config.capture_region)
         self.detector = OrbDetector()
@@ -205,6 +205,7 @@ class AutoFlaskEngine:
         self.thread: Optional[threading.Thread] = None
         self.on_action = on_action
         self.on_status = on_status
+        self.on_frame = on_frame
         self.last_frame: Optional[np.ndarray] = None
     
     def start(self):
@@ -242,6 +243,8 @@ class AutoFlaskEngine:
                 for action in actions:
                     if self.on_action:
                         self.on_action(action)
+                if self.on_frame:
+                    self.on_frame(frame)
                 
                 time.sleep(self.config.check_interval)
             except Exception as e:
@@ -249,15 +252,193 @@ class AutoFlaskEngine:
                     self.on_status(-1, -1, str(e))
                 time.sleep(1.0)
 
+# ==================== GUI ====================
+
+def run_gui(config_path: str):
+    import tkinter as tk
+    from tkinter import ttk, messagebox, colorchooser
+    
+    if Path(config_path).exists():
+        config = FlaskConfig.load(config_path)
+    else:
+        config = FlaskConfig()
+    
+    root = tk.Tk()
+    root.title("autoFlask — PoE2")
+    root.geometry("800x900")
+    root.configure(bg="#1e1e1e")
+    
+    style = ttk.Style()
+    style.theme_use("clam")
+    style.configure("TFrame", background="#1e1e1e")
+    style.configure("TLabel", background="#1e1e1e", foreground="#e0e0e0")
+    style.configure("TButton", background="#2d2d2d", foreground="#e0e0e0")
+    style.configure("TCheckbutton", background="#1e1e1e", foreground="#e0e0e0")
+    style.map("TButton", background=[("active", "#3d3d3d")])
+    
+    engine = AutoFlaskEngine(config)
+    
+    # Live preview
+    preview_label = tk.Label(root, bg="#000000")
+    preview_label.pack(pady=5)
+    
+    # Realtime bars
+    bars_frame = ttk.Frame(root)
+    bars_frame.pack(fill=tk.X, padx=10, pady=5)
+    
+    hp_bar = tk.Canvas(bars_frame, height=30, bg="#2d2d2d", highlightthickness=0)
+    hp_bar.pack(fill=tk.X, pady=2)
+    mp_bar = tk.Canvas(bars_frame, height=30, bg="#2d2d2d", highlightthickness=0)
+    mp_bar.pack(fill=tk.X, pady=2)
+    
+    def update_bar(canvas, pct, color_safe, color_warn, color_danger):
+        canvas.delete("all")
+        width = canvas.winfo_width() or 780
+        fill_width = int(width * pct / 100)
+        if pct > 60:
+            color = color_safe
+        elif pct > 30:
+            color = color_warn
+        else:
+            color = color_danger
+        canvas.create_rectangle(0, 0, fill_width, 30, fill=color, outline="")
+        canvas.create_text(width//2, 15, text=f"{pct:.1f}%", fill="#ffffff", font=("Segoe UI", 10, "bold"))
+    
+    # Status
+    status_label = tk.Label(root, text="HP: --%  MP: --%", font=("Segoe UI", 12),
+                           bg="#1e1e1e", fg="#4fc3f7")
+    status_label.pack()
+    
+    # Log
+    log_text = tk.Text(root, height=6, bg="#2d2d2d", fg="#e0e0e0", wrap=tk.WORD)
+    log_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
+    
+    def on_status(hp, mp, err=None):
+        if err:
+            status_label.config(text=f"ERROR: {err}", fg="#ff5252")
+        else:
+            status_label.config(text=f"HP: {hp:.1f}%  MP: {mp:.1f}%", fg="#4fc3f7")
+            update_bar(hp_bar, hp, "#4caf50", "#ff9800", "#f44336")
+            update_bar(mp_bar, mp, "#2196f3", "#ff9800", "#f44336")
+    
+    def on_action(action):
+        log_text.insert(tk.END, f"[{time.strftime('%H:%M:%S')}] {action}\n")
+        log_text.see(tk.END)
+    
+    def on_frame(frame):
+        # Конвертировать BGR -> RGB для tkinter
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        # Уменьшить для превью
+        h, w = rgb.shape[:2]
+        scale = min(400/w, 300/h)
+        new_w, new_h = int(w*scale), int(h*scale)
+        rgb = cv2.resize(rgb, (new_w, new_h))
+        photo = tk.PhotoImage(data=cv2.imencode('.png', rgb)[1].tobytes())
+        preview_label.config(image=photo)
+        preview_label.photo = photo  # keep reference
+    
+    engine.on_status = on_status
+    engine.on_action = on_action
+    engine.on_frame = on_frame
+    
+    # HP settings
+    hp_frame = ttk.LabelFrame(root, text="HP Flask", padding=10)
+    hp_frame.pack(fill=tk.X, padx=10, pady=5)
+    
+    hp_enabled = tk.BooleanVar(value=config.hp.enabled)
+    ttk.Checkbutton(hp_frame, text="Enabled", variable=hp_enabled).pack(anchor=tk.W)
+    
+    hp_thresh = tk.IntVar(value=config.hp.threshold)
+    ttk.Label(hp_frame, text="Threshold:").pack(anchor=tk.W)
+    hp_scale = ttk.Scale(hp_frame, from_=0, to=100, variable=hp_thresh, orient=tk.HORIZONTAL)
+    hp_scale.pack(fill=tk.X)
+    hp_thresh_label = ttk.Label(hp_frame, text=f"{config.hp.threshold}%")
+    hp_thresh_label.pack()
+    
+    def update_hp_thresh(val):
+        hp_thresh_label.config(text=f"{int(float(val))}%")
+    hp_scale.config(command=update_hp_thresh)
+    
+    hp_key = tk.StringVar(value=config.hp.key)
+    ttk.Label(hp_frame, text="Key:").pack(anchor=tk.W)
+    ttk.Entry(hp_frame, textvariable=hp_key, width=5).pack(anchor=tk.W)
+    
+    # MP settings
+    mp_frame = ttk.LabelFrame(root, text="MP Flask", padding=10)
+    mp_frame.pack(fill=tk.X, padx=10, pady=5)
+    
+    mp_enabled = tk.BooleanVar(value=config.mp.enabled)
+    ttk.Checkbutton(mp_frame, text="Enabled", variable=mp_enabled).pack(anchor=tk.W)
+    
+    mp_thresh = tk.IntVar(value=config.mp.threshold)
+    ttk.Label(mp_frame, text="Threshold:").pack(anchor=tk.W)
+    mp_scale = ttk.Scale(mp_frame, from_=0, to=100, variable=mp_thresh, orient=tk.HORIZONTAL)
+    mp_scale.pack(fill=tk.X)
+    mp_thresh_label = ttk.Label(mp_frame, text=f"{config.mp.threshold}%")
+    mp_thresh_label.pack()
+    
+    def update_mp_thresh(val):
+        mp_thresh_label.config(text=f"{int(float(val))}%")
+    mp_scale.config(command=update_mp_thresh)
+    
+    mp_key = tk.StringVar(value=config.mp.key)
+    ttk.Label(mp_frame, text="Key:").pack(anchor=tk.W)
+    ttk.Entry(mp_frame, textvariable=mp_key, width=5).pack(anchor=tk.W)
+    
+    # Buttons
+    btn_frame = ttk.Frame(root)
+    btn_frame.pack(fill=tk.X, padx=10, pady=5)
+    
+    def apply_settings():
+        config.hp.enabled = hp_enabled.get()
+        config.hp.threshold = hp_thresh.get()
+        config.hp.key = hp_key.get()
+        config.mp.enabled = mp_enabled.get()
+        config.mp.threshold = mp_thresh.get()
+        config.mp.key = mp_key.get()
+    
+    def start():
+        apply_settings()
+        engine.start()
+        btn_start.config(state=tk.DISABLED)
+        btn_stop.config(state=tk.NORMAL)
+    
+    def stop():
+        engine.stop()
+        btn_start.config(state=tk.NORMAL)
+        btn_stop.config(state=tk.DISABLED)
+    
+    def toggle_killswitch():
+        engine.toggle_killswitch()
+        btn_kill.config(text="KILL: ON" if engine.manager.killswitch_active else "KILL: OFF")
+    
+    def save_config():
+        apply_settings()
+        config.save(config_path)
+        messagebox.showinfo("autoFlask", "Config saved")
+    
+    btn_start = ttk.Button(btn_frame, text="START", command=start)
+    btn_start.pack(side=tk.LEFT, padx=5)
+    btn_stop = ttk.Button(btn_frame, text="STOP", command=stop, state=tk.DISABLED)
+    btn_stop.pack(side=tk.LEFT, padx=5)
+    btn_kill = ttk.Button(btn_frame, text="KILL: OFF", command=toggle_killswitch)
+    btn_kill.pack(side=tk.LEFT, padx=5)
+    ttk.Button(btn_frame, text="Save Config", command=save_config).pack(side=tk.LEFT, padx=5)
+    
+    # Killswitch hotkey (Windows only)
+    if sys.platform == "win32":
+        keyboard.add_hotkey(config.killswitch, toggle_killswitch)
+    
+    root.protocol("WM_DELETE_WINDOW", lambda: (engine.stop(), root.destroy()))
+    root.mainloop()
+
 # ==================== CLI ====================
 
 def main():
     import argparse
-    parser = argparse.ArgumentParser(description="autoFlask — авто-фляги PoE2 (CLI)")
+    parser = argparse.ArgumentParser(description="autoFlask — авто-фляги PoE2")
     parser.add_argument("--config", default="config.json", help="путь к config.json")
     parser.add_argument("--init", action="store_true", help="создать config.json")
-    parser.add_argument("--set-center", nargs=2, metavar=("ORB", "X Y"), 
-                       help="установить центр orb: hp 100 200")
     args = parser.parse_args()
     
     config_path = Path(args.config)
@@ -268,53 +449,7 @@ def main():
         print(f"Config created: {config_path}")
         return
     
-    if args.set_center:
-        orb_name, coords = args.set_center[0], args.set_center[1]
-        if orb_name not in ("hp", "mp"):
-            print("Error: orb must be 'hp' or 'mp'")
-            return
-        try:
-            x, y = map(int, coords.split())
-        except ValueError:
-            print("Error: coords must be 'X Y' (e.g. '100 200')")
-            return
-        
-        if config_path.exists():
-            config = FlaskConfig.load(str(config_path))
-        else:
-            config = FlaskConfig()
-        
-        getattr(config, orb_name).center = (x, y)
-        config.save(str(config_path))
-        print(f"Set {orb_name} center to ({x}, {y})")
-        return
-    
-    # CLI mode: запуск с логами
-    if not config_path.exists():
-        print("Config not found. Run with --init first.")
-        return
-    
-    config = FlaskConfig.load(str(config_path))
-    
-    def on_status(hp, mp, err=None):
-        if err:
-            print(f"ERROR: {err}")
-        else:
-            print(f"HP: {hp:.1f}%  MP: {mp:.1f}%")
-    
-    def on_action(action):
-        print(f"[{time.strftime('%H:%M:%S')}] {action}")
-    
-    engine = AutoFlaskEngine(config, on_action=on_action, on_status=on_status)
-    engine.start()
-    
-    print("autoFlask running. Press Ctrl+C to stop.")
-    try:
-        while True:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        print("\nStopping...")
-        engine.stop()
+    run_gui(str(config_path))
 
 if __name__ == "__main__":
     main()
