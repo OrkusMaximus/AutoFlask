@@ -1,52 +1,59 @@
-# autoFlask v2.0
+# autoFlask
 
-PoE2 flask automation: reads HP/MP digits from the HUD via OCR and presses flask keys
-(1/2) when a resource drops below threshold.
+Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a threshold you set.
 
-## How it works
+## English
 
-- **Screen capture** (mss) of the primary monitor.
-- **OCR** (tesseract 5.4.0, bundled): crop digit regions above the HP/MP orbs →
-  grayscale → 4x cubic upscale → binarize → `--psm 7` digit whitelist → regex `X/Y`.
-- **HUD presence check**: bright-pixel test in the digit region. During loading screens
-  and location transitions the HUD is absent → no action is taken (anti-spam).
-- **Confirmation**: a flask key is pressed only after N consecutive successful readings
-  below threshold (default N=3), max 1 press/sec per flask.
-- **Debug view** (checkbox): separate window showing what the OCR sees — the captured
-  frame with region boxes, binarized crops, raw OCR text, parsed values.
+### What it does
+- Watches the HP and MP numbers on your screen.
+- When HP or MP falls below your threshold, it presses the matching flask key.
+- Works on the active monitor, any resolution.
 
-## OCR regions
-
-Calibrated on a real PoE2 HUD screenshot (2559x1439) and verified end-to-end with the
-bundled tesseract: HP `461/461`, MP `440/464` read correctly. Regions are stored as
-fractions of screen resolution, so they adapt to other resolutions.
-
-An OCR prefix-garbage guard strips leading noise digits when the parsed current value
-exceeds the maximum (e.g. `30461/461` → `461/461`).
-
-## Startup self-diagnosis
-
-On launch the app logs to `autoFlask.log` (next to the executable): bundle path,
-TESSDATA_PREFIX resolution, tesseract.exe presence, and a tesseract self-test OCR call.
-If OCR fails, the log shows exactly why.
-
-## Build
-
-Windows exe is built with PyInstaller (onefile, windowed) bundling:
-- tesseract.exe + all its DLLs
-- eng.traineddata (language model)
-
-Note: PyInstaller places `eng.traineddata` in the bundle root; the app resolves
-TESSDATA_PREFIX accordingly at runtime.
-
-## Usage
-
+### How to use
 1. Run `autoFlask.exe`.
-2. Check the log shows `tesseract selftest: OK`.
-3. Adjust thresholds / keys / confirm reads if needed.
-4. Press START. Kill-switch: F8.
+2. Set the threshold (%) and the key (1 or 2) for HP and for MP.
+3. Press **START**.
+4. **F8** toggles the kill-switch (pauses everything).
 
-## Requirements (source run)
+### Settings
+- **Threshold** — at what % the flask fires.
+- **Key** — which key to press (1 or 2).
+- **Check interval** — how often the screen is checked (seconds). Lower = faster reaction, higher CPU.
+- **Confirm reads** — how many times in a row it must see the low value before pressing. 1 = instant.
+- **Debug view** — opens a window showing what the program sees on screen.
+- **Profile menu** — resolution presets (QHD, FHD, UWQHD, ...).
+- **File menu** — save / load your settings.
 
-Python 3.12, opencv-python, numpy, mss, pillow, pytesseract, keyboard (Windows),
-and Tesseract-OCR installed with `eng.traineddata`.
+### Notes
+- During loading screens and location transitions the flasks are NOT pressed (the program sees there are no numbers on screen and stays idle).
+- Settings are saved to `config.json` next to the program.
+
+---
+
+## Русский
+
+Нажимает клавиши зелий (1 / 2) в Path of Exile 2, когда HP или MP опускается ниже заданного порога.
+
+### Что делает
+- Следит за цифрами HP и MP на экране.
+- Когда HP или MP падает ниже порога — нажимает нужную клавишу зелья.
+- Работает на активном мониторе, при любом разрешении.
+
+### Как пользоваться
+1. Запусти `autoFlask.exe`.
+2. Задай порог (%) и клавишу (1 или 2) для HP и для MP.
+3. Нажми **START**.
+4. **F8** — авариный выключатель (останавливает всё).
+
+### Настройки
+- **Threshold** — при каком % срабатывает зелье.
+- **Key** — какую клавишу нажимать (1 или 2).
+- **Check interval** — как часто проверяется экран (секунды). Меньше = быстрее реакция, больше нагрузка на CPU.
+- **Confirm reads** — сколько раз подряд должно быть замечено низкое значение перед нажатием. 1 = мгновенно.
+- **Debug view** — открывает окно, показывающее что программа видит на экране.
+- **Profile** — пресеты разрешения (QHD, FHD, UWQHD, ...).
+- **File** — сохранить / загрузить настройки.
+
+### Примечания
+- Во время загрузок и переходов между локациями зелья НЕ нажимаются (программа видит, что цифр на экране нет, и молчит).
+- Настройки сохраняются в `config.json` рядом с программой.

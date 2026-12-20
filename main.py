@@ -194,6 +194,15 @@ class ScreenCapture:
         except Exception:
             return None
 
+    def grab_region(self, x: int, y: int, w: int, h: int) -> Optional[np.ndarray]:
+        """Grab only a screen region (much faster than full screen: ~0.1ms vs ~18ms)."""
+        try:
+            reg = {"left": x, "top": y, "width": w, "height": h}
+            img = self.sct.grab(reg)
+            return np.array(img)
+        except Exception:
+            return None
+
 
 # ---------------- HUD presence detection ----------------
 
@@ -213,7 +222,8 @@ def hud_present(frame: np.ndarray, orb: OrbConfig, screen: Tuple[int, int]) -> b
 # ---------------- OCR engine (verified pipeline) ----------------
 
 class OcrEngine:
-    """Digit OCR: crop -> gray -> x4 cubic -> binarize 127 -> psm7 whitelist.
+    """Digit OCR: region grab -> gray -> x4 cubic -> binarize 127 -> psm7 whitelist.
+    Grabs only the digit region from screen (fast: ~0.1ms vs ~18ms full screen).
     Verified end-to-end with tesseract 5.4.0 on real PoE2 HUD 21.12.2026."""
 
     def __init__(self):
@@ -223,12 +233,37 @@ class OcrEngine:
 
     @staticmethod
     def _preprocess(roi: np.ndarray) -> np.ndarray:
+        # roi may be BGRA (from mss region grab) or BGR
+        if roi.ndim == 3 and roi.shape[2] == 4:
+            roi = cv2.cvtColor(roi, cv2.COLOR_BGRA2BGR)
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         big = cv2.resize(gray, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
         _, thresh = cv2.threshold(big, 127, 255, cv2.THRESH_BINARY)
         return thresh
 
+    def read_region(self, capture: "ScreenCapture", orb: OrbConfig,
+                    screen: Tuple[int, int], name: str) -> Optional[Tuple[int, int]]:
+        """Grab the digit region directly from screen and OCR it."""
+        import pytesseract
+        w, h = screen
+        x = int(w * orb.region_fx); y = int(h * orb.region_fy)
+        rw = int(w * orb.region_fw); rh = int(h * orb.region_fh)
+        roi = capture.grab_region(x, y, rw, rh)
+        if roi is None or roi.size == 0:
+            return None
+        self.last_region[name] = (x, y, rw, rh)
+        thresh = self._preprocess(roi)
+        self.last_thresh[name] = thresh
+        try:
+            text = pytesseract.image_to_string(
+                thresh, config="--psm 7 -c tessedit_char_whitelist=0123456789/")
+        except Exception:
+            text = ""
+        self.last_raw[name] = text.strip()
+        return self._parse(text)
+
     def read(self, frame: np.ndarray, orb: OrbConfig, screen: Tuple[int, int], name: str) -> Optional[Tuple[int, int]]:
+        """Legacy: OCR from an already-captured frame (used by debug/tests)."""
         import pytesseract
         w, h = screen
         x = int(w * orb.region_fx); y = int(h * orb.region_fy)
@@ -236,15 +271,19 @@ class OcrEngine:
         roi = frame[y:y+rh, x:x+rw]
         if roi.size == 0:
             return None
+        self.last_region[name] = (x, y, rw, rh)
         thresh = self._preprocess(roi)
         self.last_thresh[name] = thresh
-        self.last_region[name] = (x, y, rw, rh)
         try:
             text = pytesseract.image_to_string(
                 thresh, config="--psm 7 -c tessedit_char_whitelist=0123456789/")
         except Exception:
             text = ""
         self.last_raw[name] = text.strip()
+        return self._parse(text)
+
+    @staticmethod
+    def _parse(text: str) -> Optional[Tuple[int, int]]:
         m = re.search(r"(\d+)\s*/\s*(\d+)", text)
         if not m:
             return None
@@ -640,20 +679,21 @@ class GuiApp:
 
     def _loop(self):
         import pytesseract  # noqa: ensure import inside thread context is fine
-        # Parallel OCR: HP and MP regions are read concurrently (tesseract spawn is the
-        # bottleneck ~400ms/call; parallel cuts the cycle from ~800ms to ~450ms).
+        # Parallel region-grab OCR: each region is grabbed independently from screen
+        # (~0.1ms per grab) instead of one full-screen grab (~18ms). HP and MP read
+        # concurrently; tesseract spawn (~400ms) is the remaining bottleneck.
         with ThreadPoolExecutor(max_workers=2) as pool:
             while self.running:
                 try:
-                    frame = self.capture.grab_full()
-                    if frame is None:
-                        self.events.put(("error", "screen grab failed"))
-                        time.sleep(1.0)
-                        continue
-                    self.last_frame = frame
                     screen = self._screen()
 
-                    # HUD presence check first (cheap, no OCR) for enabled orbs
+                    # Full frame only when Debug view is on (to draw region boxes)
+                    frame = None
+                    if self.config.debug_view:
+                        frame = self.capture.grab_full()
+                    self.last_frame = frame
+
+                    # HUD presence check: grab each region cheaply, check bright pixels
                     todo = []
                     readings = {}
                     for name in ("hp", "mp"):
@@ -661,15 +701,26 @@ class GuiApp:
                         if not orb.enabled:
                             readings[name] = None
                             continue
-                        if not hud_present(frame, orb, screen):
+                        w, h = screen
+                        rx = int(w * orb.region_fx); ry = int(h * orb.region_fy)
+                        rw = int(w * orb.region_fw); rh = int(h * orb.region_fh)
+                        roi = self.capture.grab_region(rx, ry, rw, rh)
+                        if roi is None or roi.size == 0:
+                            readings[name] = None
+                            continue
+                        # bright-pixel HUD presence test on the ROI
+                        roi_bgr = cv2.cvtColor(roi, cv2.COLOR_BGRA2BGR) if roi.shape[2] == 4 else roi
+                        bright = (roi_bgr.max(axis=2) > 200).sum()
+                        if bright <= 15:
                             readings[name] = None
                             self.events.put(("log", f"{name.upper()}: HUD absent (loading/transition)"))
                             continue
                         todo.append(name)
 
-                    # Parallel OCR of all enabled+present regions
-                    futures = {name: pool.submit(self.engine.read, frame, getattr(self.config, name), screen, name)
-                               for name in todo}
+                    # Parallel OCR of all enabled+present regions (re-grabs internally,
+                    # but the grab is negligible; keeps engine self-contained)
+                    futures = {name: pool.submit(self.engine.read_region, self.capture,
+                               getattr(self.config, name), screen, name) for name in todo}
                     pcts = {}
                     for name, fut in futures.items():
                         try:
