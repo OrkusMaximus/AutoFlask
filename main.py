@@ -17,6 +17,8 @@ import cv2
 import numpy as np
 import mss
 import pyautogui
+import tkinter as tk
+from tkinter import ttk, messagebox
 from PIL import Image, ImageDraw, ImageTk
 import pytesseract
 
@@ -38,11 +40,20 @@ class OrbConfig:
     sat_min: int = 100
     val_min: int = 100
 
+# Verified defaults on real PoE2 HUD (2559x1439); Pick adjusts if resolution differs
+DEFAULT_HP_CENTER = (175, 1318)
+DEFAULT_HP_TEXT = (100, 1090, 200, 30)
+DEFAULT_MP_CENTER = (2382, 1318)
+DEFAULT_MP_TEXT = (2280, 1085, 280, 35)
+
 @dataclass
 class FlaskConfig:
     capture_region: Optional[Tuple[int, int, int, int]] = None
-    hp: OrbConfig = field(default_factory=lambda: OrbConfig(key="1"))
-    mp: OrbConfig = field(default_factory=lambda: OrbConfig(key="2", hue_lower=100, hue_upper=130))
+    hp: OrbConfig = field(default_factory=lambda: OrbConfig(
+        key="1", center=DEFAULT_HP_CENTER, text_region=DEFAULT_HP_TEXT))
+    mp: OrbConfig = field(default_factory=lambda: OrbConfig(
+        key="2", center=DEFAULT_MP_CENTER, text_region=DEFAULT_MP_TEXT,
+        hue_lower=100, hue_upper=130))
     check_interval: float = 0.5
     cooldown: float = 0.0
     killswitch: str = "f8"
@@ -284,9 +295,6 @@ class OrbOverlay:
 # ==================== GUI ====================
 
 def run_gui(config_path: str):
-    import tkinter as tk
-    from tkinter import ttk, messagebox
-
     config = FlaskConfig.load(config_path) if Path(config_path).exists() else FlaskConfig()
     log_path = Path(config_path).parent / "autoFlask.log"
 
@@ -358,6 +366,7 @@ def run_gui(config_path: str):
             center_txt.config(text=str(orb.center))
             status_label.config(text=f"{name} center set: {orb.center}", fg="#4fc3f7")
             log_line(f"{name} center set to {orb.center}, text_region={orb.text_region}")
+            messagebox.showinfo("Pick", f"{name} center set to {orb.center}")
 
         ttk.Button(frame, text="Pick", width=6, command=pick).pack(side=tk.LEFT, padx=6)
 
@@ -386,14 +395,14 @@ def run_gui(config_path: str):
         apply_hp(); apply_mp()
         ensure_overlays()
         engine.start()
-        btn_start.config(state=tk.DISABLED)
-        btn_stop.config(state=tk.NORMAL)
+        btn_start.config(state="disabled")
+        btn_stop.config(state="normal")
         log_line("START")
 
     def stop():
         engine.stop()
-        btn_start.config(state=tk.NORMAL)
-        btn_stop.config(state=tk.DISABLED)
+        btn_start.config(state="normal")
+        btn_stop.config(state="disabled")
         status_label.config(text="Stopped")
         log_line("STOP")
 
@@ -406,10 +415,11 @@ def run_gui(config_path: str):
         apply_hp(); apply_mp()
         config.save(config_path)
         log_line(f"Config saved: {config_path}")
+        messagebox.showinfo("Saved", f"Config saved to {config_path}")
 
     btn_start = ttk.Button(btn_frame, text="START", command=start)
     btn_start.pack(side=tk.LEFT, padx=4)
-    btn_stop = ttk.Button(btn_frame, text="STOP", command=stop, state=tk.DISABLED)
+    btn_stop = ttk.Button(btn_frame, text="STOP", command=stop, state="disabled")
     btn_stop.pack(side=tk.LEFT, padx=4)
     btn_kill = ttk.Button(btn_frame, text="KILL: OFF", command=toggle_kill)
     btn_kill.pack(side=tk.LEFT, padx=4)
