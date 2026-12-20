@@ -108,6 +108,10 @@ def setup_tesseract():
         # CRITICAL: Add bundle to PATH so tesseract.exe finds its DLLs (libleptonica-6, etc.)
         # PyInstaller extracts binaries here, but Windows DLL loader doesn't search _MEIPASS by default
         os.environ["PATH"] = bundle_dir + os.pathsep + os.environ.get("PATH", "")
+        # CRITICAL: tesseract.exe has hardcoded build-time tessdata path; override via TESSDATA_PREFIX
+        tessdata_dir = os.path.join(bundle_dir, "tessdata")
+        if os.path.isdir(tessdata_dir):
+            os.environ["TESSDATA_PREFIX"] = tessdata_dir
         tess_path = os.path.join(bundle_dir, "tesseract.exe")
         if os.path.exists(tess_path):
             pytesseract.pytesseract.tesseract_cmd = tess_path
