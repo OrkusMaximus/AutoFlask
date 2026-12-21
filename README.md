@@ -1,36 +1,4 @@
-# autoFlask
-
-Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a threshold you set.
-
-## English
-
-### What it does
-- Watches the HP and MP numbers on your screen.
-- When HP or MP falls below your threshold, it presses the matching flask key.
-- Works on the active monitor, any resolution.
-
-### How to use
-1. Run `autoFlask.exe`.
-2. Set the threshold (%) and the key (1 or 2) for HP and for MP.
-3. Press **START**.
-4. **F8** toggles the kill-switch (pauses everything).
-
-### Settings
-- **Threshold** - at what % the flask fires.
-- **Key** - which key to press (1 or 2).
-- **Check interval** - how often the screen is checked (seconds). Lower = faster reaction, higher CPU.
-- **Confirm reads** - how many times in a row it must see the low value before pressing. 1 = instant.
-- **Debug view** - opens a window showing what the program sees on screen.
-- **Profile menu** - resolution presets (QHD, FHD, UWQHD, ...).
-- **File menu** - save / load your settings.
-
-### Notes
-- During loading screens and location transitions the flasks are NOT pressed (the program sees there are no numbers on screen and stays idle).
-- Settings are saved to `config.json` next to the program.
-
----
-
-## Русский
+# autoFlask (Русский)
 
 Нажимает клавиши зелий (1 / 2) в Path of Exile 2, когда HP или MP опускается ниже заданного порога.
 
@@ -57,3 +25,33 @@ Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a t
 ### Примечания
 - Во время загрузочных экранов и переходов между локациями зелья НЕ нажимаются (программа видит что на экране нет цифр и остаётся в покое).
 - Настройки сохраняются в `config.json` рядом с программой.
+
+---
+
+# autoFlask (English)
+
+Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a threshold you set.
+
+### What it does
+- Watches the HP and MP numbers on your screen.
+- When HP or MP falls below your threshold, it presses the matching flask key.
+- Works on the active monitor, any resolution.
+
+### How to use
+1. Run `autoFlask.exe`.
+2. Set the threshold (%) and the key (1 or 2) for HP and for MP.
+3. Press **START**.
+4. **F8** toggles the kill-switch (pauses everything).
+
+### Settings
+- **Threshold** - at what % the flask fires.
+- **Key** - which key to press (1 or 2).
+- **Check interval** - how often the screen is checked (seconds). Lower = faster reaction, higher CPU.
+- **Confirm reads** - how many times in a row it must see the low value before pressing. 1 = instant.
+- **Debug view** - opens a window showing what the program sees on screen.
+- **Profile menu** - resolution presets (QHD, FHD, UWQHD, ...).
+- **File menu** - save / load your settings.
+
+### Notes
+- During loading screens and location transitions the flasks are NOT pressed (the program sees there are no numbers on screen and stays idle).
+- Settings are saved to `config.json` next to the program.
