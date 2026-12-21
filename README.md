@@ -16,13 +16,13 @@ Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a t
 4. **F8** toggles the kill-switch (pauses everything).
 
 ### Settings
-- **Threshold** — at what % the flask fires.
-- **Key** — which key to press (1 or 2).
-- **Check interval** — how often the screen is checked (seconds). Lower = faster reaction, higher CPU.
-- **Confirm reads** — how many times in a row it must see the low value before pressing. 1 = instant.
-- **Debug view** — opens a window showing what the program sees on screen.
-- **Profile menu** — resolution presets (QHD, FHD, UWQHD, ...).
-- **File menu** — save / load your settings.
+- **Threshold** - at what % the flask fires.
+- **Key** - which key to press (1 or 2).
+- **Check interval** - how often the screen is checked (seconds). Lower = faster reaction, higher CPU.
+- **Confirm reads** - how many times in a row it must see the low value before pressing. 1 = instant.
+- **Debug view** - opens a window showing what the program sees on screen.
+- **Profile menu** - resolution presets (QHD, FHD, UWQHD, ...).
+- **File menu** - save / load your settings.
 
 ### Notes
 - During loading screens and location transitions the flasks are NOT pressed (the program sees there are no numbers on screen and stays idle).
@@ -36,24 +36,24 @@ Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a t
 
 ### Что делает
 - Следит за цифрами HP и MP на экране.
-- Когда HP или MP падает ниже порога — нажимает нужную клавишу зелья.
+- Когда HP или MP падает ниже порога - нажимает нужную клавишу зелья.
 - Работает на активном мониторе, при любом разрешении.
 
 ### Как пользоваться
 1. Запусти `autoFlask.exe`.
 2. Задай порог (%) и клавишу (1 или 2) для HP и для MP.
 3. Нажми **START**.
-4. **F8** — авариный выключатель (останавливает всё).
+4. **F8** - аварийный выключатель (останавливает всё).
 
 ### Настройки
-- **Threshold** — при каком % срабатывает зелье.
-- **Key** — какую клавишу нажимать (1 или 2).
-- **Check interval** — как часто проверяется экран (секунды). Меньше = быстрее реакция, больше нагрузка на CPU.
-- **Confirm reads** — сколько раз подряд должно быть замечено низкое значение перед нажатием. 1 = мгновенно.
-- **Debug view** — открывает окно, показывающее что программа видит на экране.
-- **Profile** — пресеты разрешения (QHD, FHD, UWQHD, ...).
-- **File** — сохранить / загрузить настройки.
+- **Threshold** - при каком % срабатывает зелье.
+- **Key** - какую клавишу нажимать (1 или 2).
+- **Check interval** - как часто проверяется экран (секунды). Меньше = быстрее реакция, больше нагрузка на CPU.
+- **Confirm reads** - сколько раз подряд должно быть замечено низкое значение перед нажатием. 1 = мгновенно.
+- **Debug view** - открывает окно, показывающее что программа видит на экране.
+- **Profile menu** - пресеты разрешений (QHD, FHD, UWQHD, ...).
+- **File menu** - сохранение / загрузка настроек.
 
 ### Примечания
-- Во время загрузок и переходов между локациями зелья НЕ нажимаются (программа видит, что цифр на экране нет, и молчит).
+- Во время загрузочных экранов и переходов между локациями зелья НЕ нажимаются (программа видит что на экране нет цифр и остаётся в покое).
 - Настройки сохраняются в `config.json` рядом с программой.
