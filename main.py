@@ -356,11 +356,11 @@ class DebugView:
         self.win = tk.Toplevel(root)
         self.win.title("autoFlask — Debug View (what OCR sees)")
         self.win.geometry("1000x700")
-        self.win.configure(bg="#0d1117")
+        self.win.configure(bg="#06030c")
         self.win.attributes("-topmost", False)
-        self.canvas = tk.Label(self.win, bg="#010409")
+        self.canvas = tk.Label(self.win, bg="#06030c")
         self.canvas.pack(fill=tk.BOTH, expand=True)
-        self.info = tk.Text(self.win, height=8, bg="#010409", fg="#7ee787",
+        self.info = tk.Text(self.win, height=8, bg="#06030c", fg="#8888ff",
                             font=("Consolas", 9))
         self.info.pack(fill=tk.X)
         self._photo = None
@@ -412,20 +412,20 @@ class GuiApp:
         self.root = tk.Tk()
         self.root.title(f"autoFlask v{APP_VERSION} — PoE2")
         self.root.geometry("620x760")
-        self.root.configure(bg="#0d1117")
+        self.root.configure(bg="#06030c")
         self.root.resizable(False, False)
 
         style = ttk.Style()
         style.theme_use("clam")
-        style.configure("TFrame", background="#0d1117")
-        style.configure("TLabel", background="#0d1117", foreground="#c9d1d9", font=("Segoe UI", 10))
-        style.configure("TLabelframe", background="#0d1117", foreground="#58a6ff",
+        style.configure("TFrame", background="#06030c")
+        style.configure("TLabel", background="#06030c", foreground="#e8e0e0", font=("Segoe UI", 10))
+        style.configure("TLabelframe", background="#06030c", foreground="#ff1a1a",
                         font=("Segoe UI", 10, "bold"))
-        style.configure("TLabelframe.Label", background="#0d1117", foreground="#58a6ff")
-        style.configure("TButton", background="#21262d", foreground="#c9d1d9",
+        style.configure("TLabelframe.Label", background="#06030c", foreground="#ff1a1a")
+        style.configure("TButton", background="#14142e", foreground="#e8e0e0",
                         font=("Segoe UI", 10), borderwidth=1)
-        style.map("TButton", background=[("active", "#30363d")])
-        style.configure("TCheckbutton", background="#0d1117", foreground="#c9d1d9")
+        style.map("TButton", background=[("active", "#6a5aff")])
+        style.configure("TCheckbutton", background="#06030c", foreground="#e8e0e0")
 
         self.capture = ScreenCapture()
         self.engine = OcrEngine()
@@ -441,14 +441,14 @@ class GuiApp:
     # ---- Menu bar ----
 
     def _build_menu(self):
-        mb = tk.Menu(self.root, bg="#161b22", fg="#c9d1d9",
-                     activebackground="#30363d", activeforeground="#58a6ff",
+        mb = tk.Menu(self.root, bg="#14142e", fg="#e8e0e0",
+                     activebackground="#6a5aff", activeforeground="#ff1a1a",
                      tearoff=0, borderwidth=0)
         self.root.config(menu=mb)
 
         # File menu
-        m_file = tk.Menu(mb, tearoff=0, bg="#161b22", fg="#c9d1d9",
-                         activebackground="#30363d", activeforeground="#58a6ff")
+        m_file = tk.Menu(mb, tearoff=0, bg="#14142e", fg="#e8e0e0",
+                         activebackground="#6a5aff", activeforeground="#ff1a1a")
         m_file.add_command(label="Save config", command=self._save_config, accelerator="Ctrl+S")
         m_file.add_command(label="Load config...", command=self._load_config, accelerator="Ctrl+O")
         m_file.add_separator()
@@ -456,8 +456,8 @@ class GuiApp:
         mb.add_cascade(label="File", menu=m_file)
 
         # Profile menu (resolution presets)
-        m_prof = tk.Menu(mb, tearoff=0, bg="#161b22", fg="#c9d1d9",
-                         activebackground="#30363d", activeforeground="#58a6ff")
+        m_prof = tk.Menu(mb, tearoff=0, bg="#14142e", fg="#e8e0e0",
+                         activebackground="#6a5aff", activeforeground="#ff1a1a")
         for label, (w, h) in [("2560x1440 (QHD)", (2560, 1440)),
                               ("1920x1080 (FHD)", (1920, 1080)),
                               ("3440x1440 (UWQHD)", (3440, 1440)),
@@ -467,15 +467,15 @@ class GuiApp:
         mb.add_cascade(label="Profile", menu=m_prof)
 
         # View menu
-        m_view = tk.Menu(mb, tearoff=0, bg="#161b22", fg="#c9d1d9",
-                         activebackground="#30363d", activeforeground="#58a6ff")
+        m_view = tk.Menu(mb, tearoff=0, bg="#14142e", fg="#e8e0e0",
+                         activebackground="#6a5aff", activeforeground="#ff1a1a")
         m_view.add_command(label="Toggle Debug view", command=self._toggle_debug, accelerator="Ctrl+D")
         m_view.add_command(label="Clear log", command=lambda: self.log_text.delete("1.0", tk.END))
         mb.add_cascade(label="View", menu=m_view)
 
         # Help menu
-        m_help = tk.Menu(mb, tearoff=0, bg="#161b22", fg="#c9d1d9",
-                         activebackground="#30363d", activeforeground="#58a6ff")
+        m_help = tk.Menu(mb, tearoff=0, bg="#14142e", fg="#e8e0e0",
+                         activebackground="#6a5aff", activeforeground="#ff1a1a")
         m_help.add_command(label="About", command=self._show_about)
         mb.add_cascade(label="Help", menu=m_help)
 
@@ -533,7 +533,7 @@ class GuiApp:
     def _build_ui(self):
         # status
         self.status = tk.Label(self.root, text="Stopped", font=("Segoe UI", 13, "bold"),
-                               bg="#0d1117", fg="#58a6ff")
+                               bg="#06030c", fg="#ff1a1a")
         self.status.pack(pady=8)
 
         # orb panels
@@ -548,7 +548,7 @@ class GuiApp:
             ttk.Label(fr, text="Threshold:").pack(side=tk.LEFT, padx=(15, 4))
             ttk.Scale(fr, from_=0, to=100, variable=th).pack(side=tk.LEFT, fill=tk.X, expand=True)
             tl = ttk.Label(fr, text=f"{orb.threshold}%", font=("Segoe UI", 10, "bold"),
-                           foreground="#f0883e")
+                           foreground="#ff2a2a")
             tl.pack(side=tk.LEFT, padx=6)
             th.trace_add("write", lambda *a, t=tl, v=th: t.config(text=f"{v.get()}%"))
             kv = tk.StringVar(value=orb.key)
@@ -584,15 +584,15 @@ class GuiApp:
         self.btn_stop = ttk.Button(bf, text="STOP", command=self.stop, state="disabled")
         self.btn_stop.pack(side=tk.LEFT, padx=4)
         self.btn_kill = tk.Button(bf, text="KILL: OFF", command=self.toggle_kill,
-                                  bg="#21262d", fg="#c9d1d9", font=("Segoe UI", 10),
-                                  activebackground="#da3633", activeforeground="#ffffff",
+                                  bg="#14142e", fg="#e8e0e0", font=("Segoe UI", 10),
+                                  activebackground="#ff1a1a", activeforeground="#e8e0e0",
                                   relief=tk.FLAT, borderwidth=0, padx=10, pady=4)
         self.btn_kill.pack(side=tk.LEFT, padx=4)
 
         # log
         lf = ttk.LabelFrame(self.root, text="Log", padding=5)
         lf.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
-        self.log_text = tk.Text(lf, height=16, bg="#010409", fg="#7ee787",
+        self.log_text = tk.Text(lf, height=16, bg="#06030c", fg="#8888ff",
                                 wrap=tk.WORD, font=("Consolas", 9), relief=tk.FLAT)
         self.log_text.pack(fill=tk.BOTH, expand=True)
 
@@ -613,9 +613,9 @@ class GuiApp:
                 self.log(line)
             self.log(f"tesseract selftest: {'OK' if any('selftest OCR result' in l for l in self.diag[n0:]) else 'FAILED'}")
             self.status.config(text="Ready" if any('selftest OCR result' in l for l in self.diag[n0:]) else "Tesseract FAILED — check log",
-                               fg="#7ee787" if any('selftest OCR result' in l for l in self.diag[n0:]) else "#ff5252")
+                               fg="#8888ff" if any('selftest OCR result' in l for l in self.diag[n0:]) else "#ff2a2a")
         else:
-            self.status.config(text="Tesseract NOT FOUND — check log", fg="#ff5252")
+            self.status.config(text="Tesseract NOT FOUND — check log", fg="#ff2a2a")
         # screen info
         try:
             m = self.capture.sct.monitors[1]
@@ -677,7 +677,7 @@ class GuiApp:
     def toggle_kill(self):
         self.logic.killswitch = not self.logic.killswitch
         self.btn_kill.config(text="KILL: ON" if self.logic.killswitch else "KILL: OFF",
-                             bg="#da3633" if self.logic.killswitch else "#21262d")
+                             bg="#ff1a1a" if self.logic.killswitch else "#14142e")
         self.log(f"KILL {'ON' if self.logic.killswitch else 'OFF'}")
 
     # ---- engine loop ----
@@ -766,10 +766,10 @@ class GuiApp:
                     self.log(ev[1])
                 elif kind == "action":
                     self.log(ev[1])
-                    self.status.config(text=ev[1], fg="#f0883e")
+                    self.status.config(text=ev[1], fg="#ff2a2a")
                 elif kind == "error":
                     self.log(f"ERROR: {ev[1]}")
-                    self.status.config(text="ERROR (see log)", fg="#ff5252")
+                    self.status.config(text="ERROR (see log)", fg="#ff2a2a")
                 elif kind == "readings":
                     _, readings, pcts, frame, screen = ev
                     self.readings = readings
@@ -777,7 +777,7 @@ class GuiApp:
                     hp = pcts.get("hp"); mp = pcts.get("mp")
                     txt = f"HP: {hp:.0f}%" if hp is not None else "HP: --"
                     txt += f"   MP: {mp:.0f}%" if mp is not None else "   MP: --"
-                    self.status.config(text=txt, fg="#4fc3f7")
+                    self.status.config(text=txt, fg="#6a5aff")
                     if self.debug_var.get():
                         if self.debug_view is None:
                             self.debug_view = DebugView(self.root)
