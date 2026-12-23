@@ -1,15 +1,22 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 """
-autoFlask v2 — PoE2 flask automation (rewrite).
+autoFlask v3 — авто-фласки для Path of Exile 2 (переписанная v2).
 
-Architecture:
-  - TesseractSetup: self-diagnosing tesseract environment (logs everything at startup)
-  - HudDetector: validates HUD presence before any action (anti-spam on loading screens)
-  - OcrEngine: verified digit pipeline (crop -> x4 cubic -> binarize -> psm7)
-  - FlaskLogic: confirms readings N times in a row before pressing keys
-  - GuiApp: tkinter UI + Debug view (shows what OCR sees)
-
-OCR regions: fractions calibrated on real PoE2 HUD screenshot 2559x1439 (21.12.2026,
-verified end-to-end with tesseract 5.4.0: '461/461' and '440/464' read correctly).
+Главные исправления против v2:
+  1. ПЕРЕПОЛНЕНИЕ HP/MP (cur > max, напр. "520/461") больше НЕ ломает логику.
+     Старый парсер обрезал ведущие цифры: "520/461" -> "20/461" = 4% -> спам
+     фласки на полном здоровье; "500/440" -> "0" -> чтение отбрасывалось.
+     Теперь overflow = полный ресурс (>= 100%), нажатий нет, цифры не режутся.
+  2. Мусор OCR отсекается фильтром стабильности знаменателя (max HP/MP меняется
+     редко), а не обрезанием цифр.
+  3. mss: отдельный экземпляр на поток (mss не потокобезопасен; v2 дёргал один
+     экземпляр из трёх потоков одновременно).
+  4. Хоткей F8 не трогает tkinter из чужого потока (tkinter не потокобезопасен).
+  5. STOP через Event: цикл просыпается сразу, нет двойных циклов STOP->START.
+  6. Один захват региона на тик (HUD-проверка и OCR по одному ROI),
+     timeout у tesseract, троттлинг логов, атомарное сохранение конфига,
+     валидация настроек/клавиш, ротация лога, DPI-awareness.
 """
 import sys
 import os
@@ -19,9 +26,11 @@ import json
 import queue
 import threading
 import traceback
+import statistics
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
-from typing import Optional, Tuple, List
+from typing import Optional, Tuple, List, Dict
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
@@ -31,110 +40,71 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from PIL import Image, ImageTk
 
+try:
+    import pytesseract
+except ImportError:          # GUI покажет понятную диагностику, а не упадёт
+    pytesseract = None
+
 if sys.platform == "win32":
     import keyboard
 
-APP_VERSION = "2.0"
+APP_VERSION = "3.0"
+
+OCR_CONFIG = "--psm 7 -c tessedit_char_whitelist=0123456789/,"
+OCR_TIMEOUT = 3.0            # сек; зависший tesseract не вешает цикл
+MAX_OVERFLOW_RATIO = 4.0     # cur > mx*4 — почти наверняка мусор OCR, не overflow
+HUD_BRIGHT_MIN = 15          # минимум ярких пикселей, чтобы считать HUD видимым
+
 
 def _app_dir() -> Path:
-    """Directory next to the executable (frozen) or the script (dev)."""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent
     return Path(__file__).parent
 
+
 LOG_PATH = _app_dir() / "autoFlask.log"
 CONFIG_PATH = _app_dir() / "config.json"
 
-# ---------------- Tesseract environment (self-diagnosing) ----------------
+# Регионы цифр (доли экрана), откалиброваны на реальном HUD PoE2 2559x1439.
+HP_REGION = (0.004, 0.740, 0.115, 0.036)
+MP_REGION = (0.890, 0.740, 0.106, 0.036)
+HP_ORB = (0.090, 0.763)
+MP_ORB = (0.952, 0.763)
 
-def setup_tesseract(diag: List[str]) -> bool:
-    """Locate tesseract.exe and its tessdata. Log every decision into diag."""
-    def d(msg: str):
-        diag.append(msg)
-
-    candidates = []
-    if getattr(sys, "frozen", False):
-        bundle = sys._MEIPASS
-        d(f"frozen: bundle={bundle}")
-        # DLL resolution: Windows loader does not search _MEIPASS by default
-        os.environ["PATH"] = bundle + os.pathsep + os.environ.get("PATH", "")
-        candidates.append(os.path.join(bundle, "tesseract.exe"))
-        # tessdata: PyInstaller --add-data "tessdata;." puts eng.traineddata in the
-        # bundle ROOT (not a tessdata/ subdir). tesseract wants $TESSDATA_PREFIX/eng.traineddata.
-        # Handle both layouts robustly.
-        root_eng = os.path.join(bundle, "eng.traineddata")
-        sub_eng = os.path.join(bundle, "tessdata", "eng.traineddata")
-        if os.path.exists(root_eng):
-            os.environ["TESSDATA_PREFIX"] = bundle
-            d(f"TESSDATA_PREFIX={bundle} (eng.traineddata in bundle root)")
-        elif os.path.exists(sub_eng):
-            os.environ["TESSDATA_PREFIX"] = os.path.join(bundle, "tessdata")
-            d(f"TESSDATA_PREFIX={bundle}\\tessdata")
-        else:
-            d("WARNING: eng.traineddata not found in bundle (root or tessdata/)")
-    else:
-        d("not frozen (dev mode)")
-    candidates.append(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
-
-    for c in candidates:
-        exists = os.path.exists(c)
-        d(f"candidate: {c} exists={exists}")
-        if exists:
-            import pytesseract
-            pytesseract.pytesseract.tesseract_cmd = c
-            # verify language data is reachable
-            td = os.environ.get("TESSDATA_PREFIX", "")
-            eng = os.path.join(td, "eng.traineddata") if td else ""
-            d(f"eng.traineddata: {eng} exists={os.path.exists(eng) if eng else 'n/a'}")
-            return True
-    d("ERROR: tesseract.exe not found")
-    return False
+_VALID_KEYS = (set("abcdefghijklmnopqrstuvwxyz0123456789")
+               | {f"f{i}" for i in range(1, 13)} | {"space", "tab"})
 
 
-def tesseract_selftest(diag: List[str]) -> Optional[str]:
-    """Run one tiny OCR call to prove the whole stack works. Returns raw text or None."""
+def sanitize_key(k) -> str:
+    """Пустая строка = невалидная клавиша (вызывающий оставит прежнюю)."""
+    if not isinstance(k, str):
+        return ""
+    k = k.strip().lower()
+    return k if k in _VALID_KEYS else ""
+
+
+def _num(v, typ, default, lo, hi):
     try:
-        import pytesseract
-        # small white image with black text-like noise is not reliable; use a solid crop test:
-        # render '7' via PIL into a temp image and OCR it
-        from PIL import ImageDraw, ImageFont
-        im = Image.new("L", (80, 40), 255)
-        dr = ImageDraw.Draw(im)
-        try:
-            font = ImageFont.truetype("arial.ttf", 28)
-        except OSError:
-            font = ImageFont.load_default()
-        dr.text((20, 2), "7", fill=0, font=font)
-        txt = pytesseract.image_to_string(im, config="--psm 10 -c tessedit_char_whitelist=0123456789")
-        diag.append(f"selftest OCR result: {txt.strip()!r}")
-        return txt.strip()
-    except Exception as e:
-        diag.append(f"selftest EXCEPTION: {e}")
-        return None
+        x = typ(v)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, x))
 
 
-# ---------------- Configuration ----------------
+# ---------------- Конфигурация ----------------
 
 @dataclass
 class OrbConfig:
     enabled: bool = True
     threshold: int = 50
     key: str = "1"
-    # digit region as fractions of screen (x, y, w, h) — calibrated on 2559x1439 HUD
     region_fx: float = 0.0
     region_fy: float = 0.0
     region_fw: float = 0.0
     region_fh: float = 0.0
-    # orb center fractions (for overlays/debug drawing)
     orb_fx: float = 0.0
     orb_fy: float = 0.0
 
-# Verified on real PoE2 HUD (2559x1439), OCR-confirmed 21.12.2026:
-# left row digits '461/461' at x~13-267, right row '440/464' at x~2392-2476, y~1068-1108.
-HP_REGION = (0.004, 0.740, 0.115, 0.036)   # x,y,w,h fractions (wide to survive layout shifts)
-MP_REGION = (0.890, 0.740, 0.106, 0.036)
-HP_ORB = (0.090, 0.763)
-MP_ORB = (0.952, 0.763)
 
 @dataclass
 class FlaskConfig:
@@ -148,93 +118,209 @@ class FlaskConfig:
         region_fx=MP_REGION[0], region_fy=MP_REGION[1],
         region_fw=MP_REGION[2], region_fh=MP_REGION[3],
         orb_fx=MP_ORB[0], orb_fy=MP_ORB[1]))
-    check_interval: float = 0.3
-    confirm_reads: int = 1        # N consecutive successful reads before pressing (1 = instant)
-    press_cooldown: float = 0.0   # min seconds between two presses of the same flask (0 = instant)
+    check_interval: float = 0.25
+    confirm_reads: int = 2       # 2 подряд подтверждённых чтения -> гасит одиночный мусор OCR
+    press_cooldown: float = 2.0  # сек между нажатиями одной фласки (не тратит заряды впустую)
     killswitch: str = "f8"
     debug_view: bool = False
 
     def save(self, path: Path):
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(asdict(self), f, indent=2, ensure_ascii=False)
+        """Атомарная запись: битый config.json больше не появится при крэше."""
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False),
+                       encoding="utf-8")
+        os.replace(tmp, path)
 
     @classmethod
     def load(cls, path: Path) -> "FlaskConfig":
+        cfg = cls()
         if not path.exists():
-            return cls()
+            return cfg
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            return cls()
-        cfg = cls()
+        except (OSError, json.JSONDecodeError):
+            return cfg
+        if not isinstance(data, dict):
+            return cfg
         for name in ("hp", "mp"):
-            if name in data:
-                o = data[name]
-                orb = getattr(cfg, name)
-                for k, v in o.items():
-                    if hasattr(orb, k) and v is not None:
-                        setattr(orb, k, v)
-        for k in ("check_interval", "confirm_reads", "press_cooldown", "killswitch", "debug_view"):
-            if k in data:
-                setattr(cfg, k, data[k])
+            o = data.get(name)
+            if not isinstance(o, dict):
+                continue
+            orb = getattr(cfg, name)
+            if isinstance(o.get("enabled"), bool):
+                orb.enabled = o["enabled"]
+            orb.threshold = int(_num(o.get("threshold", orb.threshold), int,
+                                     orb.threshold, 0, 100))
+            k = sanitize_key(o.get("key", orb.key))
+            if k:
+                orb.key = k
+            for f in ("region_fx", "region_fy", "region_fw", "region_fh",
+                      "orb_fx", "orb_fy"):
+                setattr(orb, f, _num(o.get(f, getattr(orb, f)), float,
+                                     getattr(orb, f), 0.0, 1.0))
+            if orb.region_fw <= 0 or orb.region_fh <= 0:
+                d = HP_REGION if name == "hp" else MP_REGION
+                (orb.region_fx, orb.region_fy,
+                 orb.region_fw, orb.region_fh) = d
+        cfg.check_interval = _num(data.get("check_interval", cfg.check_interval),
+                                  float, cfg.check_interval, 0.05, 3.0)
+        cfg.confirm_reads = int(_num(data.get("confirm_reads", cfg.confirm_reads),
+                                     int, cfg.confirm_reads, 1, 10))
+        cfg.press_cooldown = _num(data.get("press_cooldown", cfg.press_cooldown),
+                                  float, cfg.press_cooldown, 0.0, 10.0)
+        ks = sanitize_key(data.get("killswitch", cfg.killswitch))
+        if ks:
+            cfg.killswitch = ks
+        if isinstance(data.get("debug_view"), bool):
+            cfg.debug_view = data["debug_view"]
         return cfg
 
 
-# ---------------- Screen capture ----------------
+# ---------------- Tesseract: самодиагностика ----------------
+
+def setup_tesseract(diag: List[str]) -> bool:
+    def d(msg: str):
+        diag.append(msg)
+
+    if pytesseract is None:
+        d("ОШИБКА: модуль pytesseract не установлен (pip install pytesseract)")
+        return False
+
+    candidates = []
+    if getattr(sys, "frozen", False):
+        bundle = sys._MEIPASS
+        d(f"frozen: bundle={bundle}")
+        os.environ["PATH"] = bundle + os.pathsep + os.environ.get("PATH", "")
+        candidates.append(os.path.join(bundle, "tesseract.exe"))
+        root_eng = os.path.join(bundle, "eng.traineddata")
+        sub_eng = os.path.join(bundle, "tessdata", "eng.traineddata")
+        if os.path.exists(root_eng):
+            os.environ["TESSDATA_PREFIX"] = bundle
+            d(f"TESSDATA_PREFIX={bundle}")
+        elif os.path.exists(sub_eng):
+            os.environ["TESSDATA_PREFIX"] = os.path.join(bundle, "tessdata")
+            d(f"TESSDATA_PREFIX={bundle}\\tessdata")
+        else:
+            d("ВНИМАНИЕ: eng.traineddata не найден в сборке")
+    else:
+        d("dev-режим (не frozen)")
+    candidates.append(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+
+    for c in candidates:
+        exists = os.path.exists(c)
+        d(f"кандидат: {c} exists={exists}")
+        if exists:
+            pytesseract.pytesseract.tesseract_cmd = c
+            return True
+    d("ОШИБКА: tesseract.exe не найден")
+    return False
+
+
+def tesseract_selftest(diag: List[str]) -> Optional[str]:
+    """Один крошечный OCR-вызов доказывает, что стек жив. Возвращает текст или None."""
+    if pytesseract is None:
+        return None
+    try:
+        from PIL import ImageDraw, ImageFont
+        im = Image.new("L", (80, 40), 255)
+        dr = ImageDraw.Draw(im)
+        try:
+            font = ImageFont.truetype("arial.ttf", 28)
+        except OSError:
+            font = ImageFont.load_default()
+        dr.text((20, 2), "7", fill=0, font=font)
+        txt = pytesseract.image_to_string(
+            im, config="--psm 10 -c tessedit_char_whitelist=0123456789",
+            timeout=10)
+        diag.append(f"selftest OCR: {txt.strip()!r}")
+        return txt.strip()
+    except Exception as e:
+        diag.append(f"selftest ИСКЛЮЧЕНИЕ: {e}")
+        return None
+
+
+# ---------------- Захват экрана (потокобезопасный) ----------------
 
 class ScreenCapture:
+    """mss НЕ потокобезопасен: каждому потоку — свой экземпляр (thread-local)."""
+
     def __init__(self):
-        self.sct = mss.mss()
+        self._local = threading.local()
+
+    def _sct(self):
+        s = getattr(self._local, "sct", None)
+        if s is None:
+            s = mss.mss()
+            self._local.sct = s
+        return s
+
+    def monitor(self) -> dict:
+        try:
+            return self._sct().monitors[1]
+        except Exception:
+            return {"left": 0, "top": 0, "width": 2560, "height": 1440}
+
+    def grab_region(self, x: int, y: int, w: int, h: int) -> Optional[np.ndarray]:
+        if w <= 0 or h <= 0:
+            return None
+        try:
+            img = self._sct().grab({"left": x, "top": y, "width": w, "height": h})
+            return np.asarray(img)
+        except Exception:
+            return None
 
     def grab_full(self) -> Optional[np.ndarray]:
         try:
-            m = self.sct.monitors[1]
-            img = self.sct.grab(m)
-            frame = np.array(img)
-            return cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
-        except Exception:
-            return None
-
-    def grab_region(self, x: int, y: int, w: int, h: int) -> Optional[np.ndarray]:
-        """Grab only a screen region (much faster than full screen: ~0.1ms vs ~18ms)."""
-        try:
-            reg = {"left": x, "top": y, "width": w, "height": h}
-            img = self.sct.grab(reg)
-            return np.array(img)
+            img = self._sct().grab(self.monitor())
+            return cv2.cvtColor(np.asarray(img), cv2.COLOR_BGRA2BGR)
         except Exception:
             return None
 
 
-# ---------------- HUD presence detection ----------------
+def region_px(orb: OrbConfig, mon: dict) -> Tuple[int, int, int, int]:
+    x = mon["left"] + int(mon["width"] * orb.region_fx)
+    y = mon["top"] + int(mon["height"] * orb.region_fy)
+    w = max(1, int(mon["width"] * orb.region_fw))
+    h = max(1, int(mon["height"] * orb.region_fh))
+    return x, y, w, h
 
-def hud_present(frame: np.ndarray, orb: OrbConfig, screen: Tuple[int, int]) -> bool:
-    """Cheap check: is there bright HUD text in the orb's digit region?
-    During loading/location transitions the HUD is absent -> no bright text."""
-    w, h = screen
-    x = int(w * orb.region_fx); y = int(h * orb.region_fy)
-    rw = int(w * orb.region_fw); rh = int(h * orb.region_fh)
-    roi = frame[y:y+rh, x:x+rw]
-    if roi.size == 0:
+
+def hud_digits_visible(roi: Optional[np.ndarray]) -> bool:
+    """Дешёвая проверка: есть ли яркие пиксели цифр в регионе (нет HUD -> нет цифр)."""
+    if roi is None or roi.size == 0:
         return False
-    bright = (roi.max(axis=2) > 200).sum()
-    return bright > 15   # at least a few dozen bright pixels = digits visible
+    bgr = (cv2.cvtColor(roi, cv2.COLOR_BGRA2BGR)
+           if roi.ndim == 3 and roi.shape[2] == 4 else roi)
+    return int((bgr.max(axis=2) > 200).sum()) > HUD_BRIGHT_MIN
 
 
-# ---------------- OCR engine (verified pipeline) ----------------
+# ---------------- Парсер и OCR ----------------
+
+def parse_fraction(text: str) -> Optional[Tuple[int, int]]:
+    """'520/461' -> (520, 461). Переполнение — ЛЕГАЛЬНОЕ значение, цифры НЕ режем.
+    Мусор отсекаем строгим fullmatch и абсурдным соотношением cur/mx (>4x)."""
+    t = re.sub(r"[^0-9/]", "", text or "")
+    m = re.fullmatch(r"(\d{1,7})/(\d{1,7})", t)
+    if not m:
+        return None
+    cur, mx = int(m.group(1)), int(m.group(2))
+    if mx <= 0:
+        return None
+    if cur > mx * MAX_OVERFLOW_RATIO:
+        return None                      # '30200/461' — мусор, а не overflow
+    return cur, mx
+
 
 class OcrEngine:
-    """Digit OCR: region grab -> gray -> x4 cubic -> binarize 127 -> psm7 whitelist.
-    Grabs only the digit region from screen (fast: ~0.1ms vs ~18ms full screen).
-    Verified end-to-end with tesseract 5.4.0 on real PoE2 HUD 21.12.2026."""
+    """ROI -> gray -> x4 cubic -> бинаризация 127 -> psm7 whitelist."""
 
     def __init__(self):
-        self.last_raw: dict = {"hp": "", "mp": ""}
-        self.last_thresh: dict = {"hp": None, "mp": None}
-        self.last_region: dict = {"hp": None, "mp": None}
+        self.last_raw: Dict[str, str] = {"hp": "", "mp": ""}
+        self.last_thresh: Dict[str, Optional[np.ndarray]] = {"hp": None, "mp": None}
+        self.last_region: Dict[str, Optional[tuple]] = {"hp": None, "mp": None}
 
     @staticmethod
-    def _preprocess(roi: np.ndarray) -> np.ndarray:
-        # roi may be BGRA (from mss region grab) or BGR
+    def preprocess(roi: np.ndarray) -> np.ndarray:
         if roi.ndim == 3 and roi.shape[2] == 4:
             roi = cv2.cvtColor(roi, cv2.COLOR_BGRA2BGR)
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
@@ -242,122 +328,126 @@ class OcrEngine:
         _, thresh = cv2.threshold(big, 127, 255, cv2.THRESH_BINARY)
         return thresh
 
-    def read_region(self, capture: "ScreenCapture", orb: OrbConfig,
-                    screen: Tuple[int, int], name: str) -> Optional[Tuple[int, int]]:
-        """Grab the digit region directly from screen and OCR it."""
-        import pytesseract
-        w, h = screen
-        x = int(w * orb.region_fx); y = int(h * orb.region_fy)
-        rw = int(w * orb.region_fw); rh = int(h * orb.region_fh)
-        roi = capture.grab_region(x, y, rw, rh)
-        if roi is None or roi.size == 0:
+    def read_roi(self, roi: np.ndarray, name: str) -> Optional[Tuple[int, int]]:
+        """OCR по УЖЕ захваченному ROI (v2 захватывал регион дважды за тик)."""
+        if pytesseract is None or roi is None or roi.size == 0:
             return None
-        self.last_region[name] = (x, y, rw, rh)
-        thresh = self._preprocess(roi)
+        thresh = self.preprocess(roi)
         self.last_thresh[name] = thresh
         try:
-            text = pytesseract.image_to_string(
-                thresh, config="--psm 7 -c tessedit_char_whitelist=0123456789/")
+            text = pytesseract.image_to_string(thresh, config=OCR_CONFIG,
+                                               timeout=OCR_TIMEOUT)
         except Exception:
             text = ""
         self.last_raw[name] = text.strip()
-        return self._parse(text)
+        return parse_fraction(text)
 
-    def read(self, frame: np.ndarray, orb: OrbConfig, screen: Tuple[int, int], name: str) -> Optional[Tuple[int, int]]:
-        """Legacy: OCR from an already-captured frame (used by debug/tests)."""
-        import pytesseract
-        w, h = screen
-        x = int(w * orb.region_fx); y = int(h * orb.region_fy)
-        rw = int(w * orb.region_fw); rh = int(h * orb.region_fh)
-        roi = frame[y:y+rh, x:x+rw]
-        if roi.size == 0:
+
+class ReadingFilter:
+    """Отсев мусора OCR по стабильности знаменателя.
+    max HP/MP меняется редко -> резкий скачок знаменателя подозрителен и
+    принимается только после adapt_after одинаковых подряд чтений (смена шмота,
+    уровень). Переполнение (cur > mx) мусор НЕ напоминает и проходит свободно."""
+
+    def __init__(self, window: int = 6, tol: float = 0.25, adapt_after: int = 3):
+        self.maxes: deque = deque(maxlen=window)
+        self.tol = tol
+        self.adapt_after = adapt_after
+        self._pending: Optional[int] = None
+        self._pending_n = 0
+
+    def accept(self, reading: Optional[Tuple[int, int]]) -> Optional[Tuple[int, int]]:
+        if reading is None:
+            self._pending, self._pending_n = None, 0
             return None
-        self.last_region[name] = (x, y, rw, rh)
-        thresh = self._preprocess(roi)
-        self.last_thresh[name] = thresh
-        try:
-            text = pytesseract.image_to_string(
-                thresh, config="--psm 7 -c tessedit_char_whitelist=0123456789/")
-        except Exception:
-            text = ""
-        self.last_raw[name] = text.strip()
-        return self._parse(text)
-
-    @staticmethod
-    def _parse(text: str) -> Optional[Tuple[int, int]]:
-        m = re.search(r"(\d+)\s*/\s*(\d+)", text)
-        if not m:
-            return None
-        cur_s, mx_s = m.group(1), m.group(2)
-        cur, mx = int(cur_s), int(mx_s)
-        # OCR prefix-garbage guard: if cur > mx, leading digits are noise (e.g. '30461/461'
-        # where real value is 461/461). Strip leading digits of cur until cur <= mx.
-        while cur > mx and len(cur_s) > 1:
-            cur_s = cur_s[1:]
-            cur = int(cur_s)
-        if cur <= 0 or mx <= 0:
-            return None
-        return cur, mx
+        cur, mx = reading
+        if not self.maxes:
+            self.maxes.append(mx)
+            return reading
+        ref = statistics.median(self.maxes)
+        if abs(mx - ref) <= self.tol * ref:
+            self.maxes.append(mx)
+            self._pending, self._pending_n = None, 0
+            return reading
+        # знаменатель резко изменился: мусор или реальный ап максимума
+        if self._pending == mx:
+            self._pending_n += 1
+        else:
+            self._pending, self._pending_n = mx, 1
+        if self._pending_n >= self.adapt_after:
+            self.maxes.clear()
+            self.maxes.append(mx)
+            self._pending, self._pending_n = None, 0
+            return reading
+        return None
 
 
-# ---------------- Flask logic (anti-spam confirmation) ----------------
+# ---------------- Логика фласок ----------------
 
 class FlaskLogic:
-    """Press keys only after N consecutive confirmed readings below threshold.
-    No HUD (loading screens) -> reads fail -> nothing is pressed."""
+    """N подтверждённых чтений ниже порога -> нажатие.
+    Переполнение (>=100%), смерть (cur=0), кулдаун — безопасны и не спамят."""
 
     def __init__(self, config: FlaskConfig):
         self.config = config
-        self.streak: dict = {"hp": 0, "mp": 0}
-        self.last_value: dict = {"hp": None, "mp": None}
-        self.last_action: dict = {"hp": 0.0, "mp": 0.0}
-        self.killswitch = False
+        self.filters = {"hp": ReadingFilter(), "mp": ReadingFilter()}
+        self.streak = {"hp": 0, "mp": 0}
+        self.last_action = {"hp": 0.0, "mp": 0.0}
+        self.last_pct: Dict[str, Optional[float]] = {"hp": None, "mp": None}
+        self.killswitch = False          # bool-присваивание атомарно (GIL)
 
-    def process(self, name: str, reading: Optional[Tuple[int, int]]) -> Optional[str]:
+    def process(self, name: str, raw: Optional[Tuple[int, int]]) -> Optional[str]:
         orb = getattr(self.config, name)
         if self.killswitch or not orb.enabled:
             self.streak[name] = 0
             return None
-        if reading is None:
-            self.streak[name] = 0     # HUD absent or OCR failed -> reset, no action
+        reading = self.filters[name].accept(raw)
+        if reading is None:              # HUD нет / OCR-мусор -> сброс, без действий
+            self.streak[name] = 0
             return None
-        cur, mx = reading
-        self.last_value[name] = reading
-        pct = cur / mx * 100
+        cur, mx = reading                # mx > 0 гарантирован парсером
+        pct = cur / mx * 100.0
+        self.last_pct[name] = pct
+        if cur <= 0:                     # персонаж мёртв — фласки бесполезны
+            self.streak[name] = 0
+            return None
+        if pct >= 100.0:                 # ПОЛНЫЕ баки, включая переполнение cur > mx
+            self.streak[name] = 0
+            return None
         if pct < orb.threshold:
             self.streak[name] += 1
             if self.streak[name] >= self.config.confirm_reads:
                 now = time.time()
-                # press_cooldown: 0 = instant (default). Anti-spam on loading screens is
-                # handled by the HUD-presence check, not by this timer.
                 if now - self.last_action[name] >= self.config.press_cooldown:
                     self.last_action[name] = now
                     self.streak[name] = 0
-                    return f"{name.upper()} {cur}/{mx} = {pct:.0f}% < {orb.threshold}% -> key '{orb.key}'"
+                    return (f"{name.upper()} {cur}/{mx} = {pct:.0f}% "
+                            f"< {orb.threshold}% -> клавиша '{orb.key}'")
         else:
             self.streak[name] = 0
         return None
 
-    def press(self, key: str):
-        if sys.platform == "win32":
-            keyboard.press_and_release(key)
-        else:
-            import pyautogui
-            pyautogui.press(key)
+    def press(self, key: str) -> Optional[str]:
+        """Возвращает текст ошибки или None. Вызывается из рабочего потока."""
+        try:
+            if sys.platform == "win32":
+                keyboard.press_and_release(key)
+            else:
+                import pyautogui
+                pyautogui.press(key)
+            return None
+        except Exception as e:
+            return f"не удалось нажать '{key}': {e}"
 
 
-# ---------------- Debug view ----------------
+# ---------------- Debug-окно ----------------
 
 class DebugView:
-    """Separate window: what OCR sees — raw frames with region boxes,
-    binarized crops, raw text, parsed values."""
-
     def __init__(self, root):
         self.win = tk.Toplevel(root)
-        self.win.title("autoFlask — Debug View (what OCR sees)")
+        self.win.title("autoFlask — Debug: что видит OCR")
         self.win.geometry("1000x700")
         self.win.configure(bg="#06030c")
-        self.win.attributes("-topmost", False)
         self.canvas = tk.Label(self.win, bg="#06030c")
         self.canvas.pack(fill=tk.BOTH, expand=True)
         self.info = tk.Text(self.win, height=8, bg="#06030c", fg="#8888ff",
@@ -365,33 +455,30 @@ class DebugView:
         self.info.pack(fill=tk.X)
         self._photo = None
 
-    def show(self, frame: Optional[np.ndarray], engine: OcrEngine,
-             screen: Tuple[int, int], config: FlaskConfig,
+    def show(self, frame, engine: OcrEngine, screen, config: FlaskConfig,
              readings: dict, pcts: dict):
-        if frame is None:
-            return
-        h, w = frame.shape[:2]
-        disp = frame.copy()
-        # draw region boxes
-        for name, orb in (("hp", config.hp), ("mp", config.mp)):
-            ox, oy = int(w * orb.region_fx), int(h * orb.region_fy)
-            ow, oh = int(w * orb.region_fw), int(h * orb.region_fh)
-            color = (0, 0, 255) if name == "hp" else (255, 128, 0)
-            cv2.rectangle(disp, (ox, oy), (ox + ow, oy + oh), color, 2)
-        # scale to fit
-        scale = min(990 / w, 620 / h)
-        if scale < 1:
-            disp = cv2.resize(disp, None, fx=scale, fy=scale)
-        rgb = cv2.cvtColor(disp, cv2.COLOR_BGR2RGB)
-        self._photo = ImageTk.PhotoImage(Image.fromarray(rgb))
-        self.canvas.config(image=self._photo)
-        # info panel
+        if frame is not None:
+            h, w = frame.shape[:2]
+            disp = frame.copy()
+            for name, orb in (("hp", config.hp), ("mp", config.mp)):
+                ox, oy = int(w * orb.region_fx), int(h * orb.region_fy)
+                ow, oh = int(w * orb.region_fw), int(h * orb.region_fh)
+                color = (0, 0, 255) if name == "hp" else (255, 128, 0)
+                cv2.rectangle(disp, (ox, oy), (ox + ow, oy + oh), color, 2)
+            scale = min(990 / w, 620 / h)
+            if scale < 1:
+                disp = cv2.resize(disp, None, fx=scale, fy=scale)
+            rgb = cv2.cvtColor(disp, cv2.COLOR_BGR2RGB)
+            self._photo = ImageTk.PhotoImage(Image.fromarray(rgb))
+            self.canvas.config(image=self._photo)
         lines = [f"screen: {screen[0]}x{screen[1]}"]
         for name in ("hp", "mp"):
             r = readings.get(name)
             raw = engine.last_raw.get(name, "")
             reg = engine.last_region.get(name)
-            lines.append(f"{name.upper()}: region={reg} raw={raw!r} parsed={r} pct={pcts.get(name, '--')}")
+            p = pcts.get(name)
+            ps = f"{p:.0f}%" if p is not None else "--"
+            lines.append(f"{name.upper()}: region={reg} raw={raw!r} parsed={r} pct={ps}")
         self.info.delete("1.0", tk.END)
         self.info.insert(tk.END, "\n".join(lines))
 
@@ -402,23 +489,23 @@ class GuiApp:
     def __init__(self, config: FlaskConfig):
         self.config = config
         self.diag: List[str] = []
-        self.running = False
+        self.stop_event = threading.Event()
+        self.stop_event.set()            # изначально остановлено
         self.thread: Optional[threading.Thread] = None
         self.events: queue.Queue = queue.Queue()
-        self.readings: dict = {"hp": None, "mp": None}
-        self.pcts: dict = {"hp": None, "mp": None}
-        self.last_frame: Optional[np.ndarray] = None
+        self._hud_ok: Dict[str, Optional[bool]] = {"hp": None, "mp": None}
 
         self.root = tk.Tk()
         self.root.title(f"autoFlask v{APP_VERSION} — PoE2")
-        self.root.geometry("620x760")
+        self.root.geometry("640x780")
         self.root.configure(bg="#06030c")
         self.root.resizable(False, False)
 
         style = ttk.Style()
         style.theme_use("clam")
         style.configure("TFrame", background="#06030c")
-        style.configure("TLabel", background="#06030c", foreground="#e8e0e0", font=("Segoe UI", 10))
+        style.configure("TLabel", background="#06030c", foreground="#e8e0e0",
+                        font=("Segoe UI", 10))
         style.configure("TLabelframe", background="#06030c", foreground="#ff1a1a",
                         font=("Segoe UI", 10, "bold"))
         style.configure("TLabelframe.Label", background="#06030c", foreground="#ff1a1a")
@@ -438,56 +525,44 @@ class GuiApp:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._pump()
 
-    # ---- Menu bar ----
+    # ---- меню ----
 
     def _build_menu(self):
         mb = tk.Menu(self.root, bg="#14142e", fg="#e8e0e0",
                      activebackground="#6a5aff", activeforeground="#ff1a1a",
                      tearoff=0, borderwidth=0)
         self.root.config(menu=mb)
-
-        # File menu
         m_file = tk.Menu(mb, tearoff=0, bg="#14142e", fg="#e8e0e0",
                          activebackground="#6a5aff", activeforeground="#ff1a1a")
-        m_file.add_command(label="Save config", command=self._save_config, accelerator="Ctrl+S")
-        m_file.add_command(label="Load config...", command=self._load_config, accelerator="Ctrl+O")
+        m_file.add_command(label="Сохранить конфиг", command=self._save_config,
+                           accelerator="Ctrl+S")
+        m_file.add_command(label="Загрузить конфиг...", command=self._load_config,
+                           accelerator="Ctrl+O")
         m_file.add_separator()
-        m_file.add_command(label="Exit", command=self._on_close)
-        mb.add_cascade(label="File", menu=m_file)
-
-        # Profile menu (resolution presets)
-        m_prof = tk.Menu(mb, tearoff=0, bg="#14142e", fg="#e8e0e0",
-                         activebackground="#6a5aff", activeforeground="#ff1a1a")
-        for label, (w, h) in [("2560x1440 (QHD)", (2560, 1440)),
-                              ("1920x1080 (FHD)", (1920, 1080)),
-                              ("3440x1440 (UWQHD)", (3440, 1440)),
-                              ("1600x900", (1600, 900)),
-                              ("1280x720", (1280, 720))]:
-            m_prof.add_command(label=label, command=lambda w=w, h=h: self._apply_resolution(w, h))
-        mb.add_cascade(label="Profile", menu=m_prof)
-
-        # View menu
+        m_file.add_command(label="Выход", command=self._on_close)
+        mb.add_cascade(label="Файл", menu=m_file)
         m_view = tk.Menu(mb, tearoff=0, bg="#14142e", fg="#e8e0e0",
                          activebackground="#6a5aff", activeforeground="#ff1a1a")
-        m_view.add_command(label="Toggle Debug view", command=self._toggle_debug, accelerator="Ctrl+D")
-        m_view.add_command(label="Clear log", command=lambda: self.log_text.delete("1.0", tk.END))
-        mb.add_cascade(label="View", menu=m_view)
-
-        # Help menu
+        m_view.add_command(label="Debug-окно", command=self._toggle_debug,
+                           accelerator="Ctrl+D")
+        m_view.add_command(label="Очистить лог",
+                           command=lambda: self.log_text.delete("1.0", tk.END))
+        mb.add_cascade(label="Вид", menu=m_view)
         m_help = tk.Menu(mb, tearoff=0, bg="#14142e", fg="#e8e0e0",
                          activebackground="#6a5aff", activeforeground="#ff1a1a")
-        m_help.add_command(label="About", command=self._show_about)
-        mb.add_cascade(label="Help", menu=m_help)
-
-        # Keyboard shortcuts
+        m_help.add_command(label="О программе", command=self._show_about)
+        mb.add_cascade(label="Справка", menu=m_help)
         self.root.bind("<Control-s>", lambda e: self._save_config())
         self.root.bind("<Control-o>", lambda e: self._load_config())
         self.root.bind("<Control-d>", lambda e: self._toggle_debug())
 
     def _save_config(self):
         self._apply_panel_values()
-        self.config.save(CONFIG_PATH)
-        self.log(f"Config saved: {CONFIG_PATH}")
+        try:
+            self.config.save(CONFIG_PATH)
+            self.log(f"Конфиг сохранён: {CONFIG_PATH}")
+        except OSError as e:
+            self.log(f"ОШИБКА сохранения конфига: {e}")
 
     def _load_config(self):
         path = filedialog.askopenfilename(initialdir=str(_app_dir()),
@@ -495,93 +570,92 @@ class GuiApp:
         if not path:
             return
         try:
-            new_cfg = FlaskConfig.load(Path(path))
-            self.config = new_cfg
-            self.logic = FlaskLogic(new_cfg)
+            self.config = FlaskConfig.load(Path(path))
+            self.logic = FlaskLogic(self.config)
             self._sync_ui_from_config()
-            self.log(f"Config loaded: {path}")
+            self.log(f"Конфиг загружен: {path}")
         except Exception as e:
-            messagebox.showerror("Load config", str(e))
-
-    def _apply_resolution(self, w: int, h: int):
-        self.log(f"Profile applied: {w}x{h} (regions are fractional, auto-adapt)")
+            messagebox.showerror("Загрузка конфига", str(e))
 
     def _toggle_debug(self):
         self.debug_var.set(not self.debug_var.get())
 
     def _show_about(self):
-        messagebox.showinfo("About autoFlask",
+        messagebox.showinfo("autoFlask",
                             f"autoFlask v{APP_VERSION}\n\n"
-                            "PoE2 flask automation via OCR.\n"
-                            "Reads HP/MP digits, presses flask keys on threshold.\n\n"
-                            "Anti-spam: HUD-presence check + confirm reads.\n"
-                            "Debug view shows what OCR sees.")
+                            "Авто-фласки PoE2 через OCR цифр HP/MP.\n"
+                            "Переполнение (cur > max) = полный ресурс, без нажатий.\n"
+                            "Анти-спам: HUD-проверка + confirm reads + кулдаун.")
 
     def _sync_ui_from_config(self):
         for name, v in self.orb_vars.items():
             orb = getattr(self.config, name)
             v["enabled"].set(orb.enabled)
             v["threshold"].set(orb.threshold)
+            v["scale"].set(orb.threshold)
             v["key"].set(orb.key)
         self.confirm_var.set(self.config.confirm_reads)
         self.interval_var.set(self.config.check_interval)
         self.cooldown_var.set(self.config.press_cooldown)
         self.debug_var.set(self.config.debug_view)
 
-    # ---- UI construction ----
+    # ---- UI ----
 
     def _build_ui(self):
-        # status
-        self.status = tk.Label(self.root, text="Stopped", font=("Segoe UI", 13, "bold"),
+        self.status = tk.Label(self.root, text="Остановлено",
+                               font=("Segoe UI", 13, "bold"),
                                bg="#06030c", fg="#ff1a1a")
         self.status.pack(pady=8)
 
-        # orb panels
         self.orb_vars = {}
-        for name, title in (("hp", "HP Flask"), ("mp", "MP Flask")):
+        for name, title in (("hp", "HP-фласка"), ("mp", "MP-фласка")):
             orb = getattr(self.config, name)
             fr = ttk.LabelFrame(self.root, text=title, padding=10)
             fr.pack(fill=tk.X, padx=10, pady=5)
             en = tk.BooleanVar(value=orb.enabled)
-            ttk.Checkbutton(fr, text="Enabled", variable=en).pack(side=tk.LEFT)
+            ttk.Checkbutton(fr, text="Вкл", variable=en).pack(side=tk.LEFT)
             th = tk.IntVar(value=orb.threshold)
-            ttk.Label(fr, text="Threshold:").pack(side=tk.LEFT, padx=(15, 4))
-            ttk.Scale(fr, from_=0, to=100, variable=th).pack(side=tk.LEFT, fill=tk.X, expand=True)
-            tl = ttk.Label(fr, text=f"{orb.threshold}%", font=("Segoe UI", 10, "bold"),
-                           foreground="#ff2a2a")
+            ttk.Label(fr, text="Порог:").pack(side=tk.LEFT, padx=(15, 4))
+            # command вместо variable: ttk.Scale не пишет float в IntVar (TclError в v2)
+            sc = ttk.Scale(fr, from_=0, to=100, value=orb.threshold,
+                           command=lambda val, var=th: var.set(int(float(val))))
+            sc.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            tl = ttk.Label(fr, text=f"{orb.threshold}%",
+                           font=("Segoe UI", 10, "bold"), foreground="#ff2a2a")
             tl.pack(side=tk.LEFT, padx=6)
             th.trace_add("write", lambda *a, t=tl, v=th: t.config(text=f"{v.get()}%"))
             kv = tk.StringVar(value=orb.key)
-            ttk.Label(fr, text="Key:").pack(side=tk.LEFT, padx=(15, 4))
+            ttk.Label(fr, text="Клавиша:").pack(side=tk.LEFT, padx=(15, 4))
             ttk.Entry(fr, textvariable=kv, width=4, font=("Consolas", 10, "bold"),
                       justify=tk.CENTER).pack(side=tk.LEFT)
             self.orb_vars[name] = {"enabled": en, "threshold": th, "key": kv,
-                                   "orb": orb, "apply_panel": fr}
+                                   "scale": sc}
 
-        # options
-        opt = ttk.LabelFrame(self.root, text="Options", padding=10)
+        opt = ttk.LabelFrame(self.root, text="Параметры", padding=10)
         opt.pack(fill=tk.X, padx=10, pady=5)
-        ttk.Label(opt, text="Check interval (sec):").pack(side=tk.LEFT)
+        ttk.Label(opt, text="Интервал (с):").pack(side=tk.LEFT)
         self.interval_var = tk.DoubleVar(value=self.config.check_interval)
-        ttk.Spinbox(opt, from_=0.1, to=3.0, increment=0.1, textvariable=self.interval_var,
-                    width=5).pack(side=tk.LEFT, padx=(4, 15))
-        ttk.Label(opt, text="Confirm reads (anti-spam):").pack(side=tk.LEFT)
+        ttk.Spinbox(opt, from_=0.05, to=3.0, increment=0.05,
+                    textvariable=self.interval_var, width=5).pack(side=tk.LEFT, padx=(4, 12))
+        ttk.Label(opt, text="Подтв. чтений:").pack(side=tk.LEFT)
         self.confirm_var = tk.IntVar(value=self.config.confirm_reads)
-        ttk.Spinbox(opt, from_=1, to=10, textvariable=self.confirm_var, width=4).pack(side=tk.LEFT, padx=6)
-        ttk.Label(opt, text="Cooldown (sec):").pack(side=tk.LEFT, padx=(10, 0))
+        ttk.Spinbox(opt, from_=1, to=10, textvariable=self.confirm_var,
+                    width=4).pack(side=tk.LEFT, padx=6)
+        ttk.Label(opt, text="Кулдаун (с):").pack(side=tk.LEFT, padx=(10, 0))
         self.cooldown_var = tk.DoubleVar(value=self.config.press_cooldown)
-        ttk.Spinbox(opt, from_=0.0, to=5.0, increment=0.1, textvariable=self.cooldown_var,
-                    width=5).pack(side=tk.LEFT, padx=(4, 15))
+        ttk.Spinbox(opt, from_=0.0, to=10.0, increment=0.5,
+                    textvariable=self.cooldown_var, width=5).pack(side=tk.LEFT, padx=(4, 12))
         self.debug_var = tk.BooleanVar(value=self.config.debug_view)
-        ttk.Checkbutton(opt, text="Debug view (show what OCR sees)",
-                        variable=self.debug_var).pack(side=tk.LEFT, padx=15)
+        ttk.Checkbutton(opt, text="Debug", variable=self.debug_var).pack(side=tk.LEFT)
+        # живое включение debug без перезапуска (в v2 флаг не обновлялся)
+        self.debug_var.trace_add(
+            "write", lambda *a: setattr(self.config, "debug_view", self.debug_var.get()))
 
-        # buttons
         bf = ttk.Frame(self.root)
         bf.pack(fill=tk.X, padx=10, pady=8)
-        self.btn_start = ttk.Button(bf, text="START", command=self.start)
+        self.btn_start = ttk.Button(bf, text="СТАРТ", command=self.start)
         self.btn_start.pack(side=tk.LEFT, padx=4)
-        self.btn_stop = ttk.Button(bf, text="STOP", command=self.stop, state="disabled")
+        self.btn_stop = ttk.Button(bf, text="СТОП", command=self.stop, state="disabled")
         self.btn_stop.pack(side=tk.LEFT, padx=4)
         self.btn_kill = tk.Button(bf, text="KILL: OFF", command=self.toggle_kill,
                                   bg="#14142e", fg="#e8e0e0", font=("Segoe UI", 10),
@@ -589,41 +663,53 @@ class GuiApp:
                                   relief=tk.FLAT, borderwidth=0, padx=10, pady=4)
         self.btn_kill.pack(side=tk.LEFT, padx=4)
 
-        # log
-        lf = ttk.LabelFrame(self.root, text="Log", padding=5)
+        lf = ttk.LabelFrame(self.root, text="Лог", padding=5)
         lf.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
         self.log_text = tk.Text(lf, height=16, bg="#06030c", fg="#8888ff",
                                 wrap=tk.WORD, font=("Consolas", 9), relief=tk.FLAT)
         self.log_text.pack(fill=tk.BOTH, expand=True)
 
         if sys.platform == "win32":
-            keyboard.add_hotkey(self.config.killswitch, self.toggle_kill)
+            try:
+                # ВАЖНО: из потока keyboard-хука НЕЛЬЗЯ трогать tkinter.
+                # Хоткей только кладёт событие в очередь; UI обновляет _pump.
+                keyboard.add_hotkey(self.config.killswitch,
+                                    lambda: self.events.put(("kill",)))
+            except Exception as e:
+                self.log(f"Хоткей '{self.config.killswitch}' не зарегистрирован: {e}")
 
-    # ---- startup diagnostics ----
+    # ---- диагностика ----
 
     def _diagnose(self):
-        self.log(f"autoFlask v{APP_VERSION} starting...")
+        self._rotate_log()
+        self.log(f"autoFlask v{APP_VERSION} запуск...")
         ok = setup_tesseract(self.diag)
-        n0 = len(self.diag)
         for line in self.diag:
             self.log(line)
         if ok:
-            tesseract_selftest(self.diag)
+            n0 = len(self.diag)
+            res = tesseract_selftest(self.diag)
             for line in self.diag[n0:]:
                 self.log(line)
-            self.log(f"tesseract selftest: {'OK' if any('selftest OCR result' in l for l in self.diag[n0:]) else 'FAILED'}")
-            self.status.config(text="Ready" if any('selftest OCR result' in l for l in self.diag[n0:]) else "Tesseract FAILED — check log",
-                               fg="#8888ff" if any('selftest OCR result' in l for l in self.diag[n0:]) else "#ff2a2a")
+            if res is not None:
+                self.status.config(text="Готово", fg="#8888ff")
+                if res != "7":
+                    self.log(f"selftest прочитал {res!r} вместо '7' — шрифт мелкий, "
+                             "но tesseract отвечает (не критично)")
+            else:
+                self.status.config(text="Tesseract НЕ РАБОТАЕТ — см. лог", fg="#ff2a2a")
         else:
-            self.status.config(text="Tesseract NOT FOUND — check log", fg="#ff2a2a")
-        # screen info
-        try:
-            m = self.capture.sct.monitors[1]
-            self.log(f"screen: {m['width']}x{m['height']}")
-        except Exception:
-            pass
+            self.status.config(text="Tesseract НЕ НАЙДЕН — см. лог", fg="#ff2a2a")
+        m = self.capture.monitor()
+        self.log(f"экран: {m['width']}x{m['height']}")
 
-    # ---- logging ----
+    @staticmethod
+    def _rotate_log():
+        try:
+            if LOG_PATH.exists() and LOG_PATH.stat().st_size > 1_000_000:
+                LOG_PATH.replace(LOG_PATH.with_name("autoFlask.log.old"))
+        except OSError:
+            pass
 
     def log(self, msg: str):
         line = f"[{time.strftime('%H:%M:%S')}] {msg}"
@@ -635,127 +721,128 @@ class GuiApp:
         except OSError:
             pass
 
-    # ---- controls ----
+    # ---- управление ----
+
+    @staticmethod
+    def _safe_get(var, default):
+        """Tk-переменная может содержать мусор (ручной ввод в Spinbox) -> TclError."""
+        try:
+            return var.get()
+        except Exception:
+            return default
 
     def _apply_panel_values(self):
-        try:
-            self.config.check_interval = max(0.1, min(3.0, float(self.interval_var.get())))
-        except (tk.TclError, ValueError):
-            pass
-        self.config.confirm_reads = max(1, self.confirm_var.get())
-        try:
-            self.config.press_cooldown = max(0.0, min(5.0, float(self.cooldown_var.get())))
-        except (tk.TclError, ValueError):
-            pass
-        self.config.debug_view = self.debug_var.get()
+        self.config.check_interval = _num(
+            self._safe_get(self.interval_var, self.config.check_interval),
+            float, self.config.check_interval, 0.05, 3.0)
+        self.config.confirm_reads = int(_num(
+            self._safe_get(self.confirm_var, self.config.confirm_reads),
+            int, self.config.confirm_reads, 1, 10))
+        self.config.press_cooldown = _num(
+            self._safe_get(self.cooldown_var, self.config.press_cooldown),
+            float, self.config.press_cooldown, 0.0, 10.0)
+        self.config.debug_view = bool(self._safe_get(self.debug_var, False))
         for name, v in self.orb_vars.items():
-            orb = v["orb"]
-            orb.enabled = v["enabled"].get()
-            orb.threshold = v["threshold"].get()
-            orb.key = v["key"].get().strip() or orb.key
+            orb = getattr(self.config, name)
+            orb.enabled = bool(self._safe_get(v["enabled"], orb.enabled))
+            orb.threshold = int(_num(self._safe_get(v["threshold"], orb.threshold),
+                                     int, orb.threshold, 0, 100))
+            k = sanitize_key(self._safe_get(v["key"], orb.key))
+            if k:
+                orb.key = k
+            else:
+                v["key"].set(orb.key)    # невалидную клавишу молча откатываем
 
     def start(self):
+        if self.thread is not None and self.thread.is_alive():
+            return                       # защита от двойного цикла
         self._apply_panel_values()
-        self.config.save(CONFIG_PATH)
-        self.running = True
+        try:
+            self.config.save(CONFIG_PATH)
+        except OSError as e:
+            self.log(f"ОШИБКА сохранения конфига: {e}")
+        self.stop_event.clear()
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
         self.btn_start.config(state="disabled")
         self.btn_stop.config(state="normal")
-        self.log(f"START (interval={self.config.check_interval}s, confirm_reads={self.config.confirm_reads}, "
-                 f"debug={'on' if self.config.debug_view else 'off'})")
+        self.log(f"СТАРТ (интервал={self.config.check_interval}s, "
+                 f"подтв.={self.config.confirm_reads}, кулдаун={self.config.press_cooldown}s)")
 
     def stop(self):
-        self.running = False
-        if self.thread:
-            self.thread.join(timeout=2.0)
+        self.stop_event.set()            # цикл проснётся сразу, даже посреди sleep
+        if self.thread is not None:
+            self.thread.join(timeout=4.0)
         self.btn_start.config(state="normal")
         self.btn_stop.config(state="disabled")
-        self.status.config(text="Stopped")
-        self.log("STOP")
+        self.status.config(text="Остановлено", fg="#ff1a1a")
+        self.log("СТОП")
 
     def toggle_kill(self):
+        """Вызывается ТОЛЬКО из главного потока (через очередь событий)."""
         self.logic.killswitch = not self.logic.killswitch
-        self.btn_kill.config(text="KILL: ON" if self.logic.killswitch else "KILL: OFF",
-                             bg="#ff1a1a" if self.logic.killswitch else "#14142e")
-        self.log(f"KILL {'ON' if self.logic.killswitch else 'OFF'}")
+        on = self.logic.killswitch
+        self.btn_kill.config(text="KILL: ON" if on else "KILL: OFF",
+                             bg="#ff1a1a" if on else "#14142e")
+        self.log(f"KILL {'ON' if on else 'OFF'}")
 
-    # ---- engine loop ----
-
-    def _screen(self) -> Tuple[int, int]:
-        try:
-            m = self.capture.sct.monitors[1]
-            return m["width"], m["height"]
-        except Exception:
-            return 2560, 1440
+    # ---- рабочий цикл ----
 
     def _loop(self):
-        import pytesseract  # noqa: ensure import inside thread context is fine
-        # Parallel region-grab OCR: each region is grabbed independently from screen
-        # (~0.1ms per grab) instead of one full-screen grab (~18ms). HP and MP read
-        # concurrently; tesseract spawn (~400ms) is the remaining bottleneck.
         with ThreadPoolExecutor(max_workers=2) as pool:
-            while self.running:
+            while not self.stop_event.is_set():
+                t0 = time.perf_counter()
                 try:
-                    screen = self._screen()
+                    mon = self.capture.monitor()
+                    screen = (mon["width"], mon["height"])
+                    frame = (self.capture.grab_full()
+                             if self.config.debug_view else None)
 
-                    # Full frame only when Debug view is on (to draw region boxes)
-                    frame = None
-                    if self.config.debug_view:
-                        frame = self.capture.grab_full()
-                    self.last_frame = frame
-
-                    # HUD presence check: grab each region cheaply, check bright pixels
-                    todo = []
-                    readings = {}
+                    readings: Dict[str, Optional[tuple]] = {"hp": None, "mp": None}
+                    rois: Dict[str, np.ndarray] = {}
                     for name in ("hp", "mp"):
                         orb = getattr(self.config, name)
                         if not orb.enabled:
-                            readings[name] = None
+                            self.logic.process(name, None)
                             continue
-                        w, h = screen
-                        rx = int(w * orb.region_fx); ry = int(h * orb.region_fy)
-                        rw = int(w * orb.region_fw); rh = int(h * orb.region_fh)
+                        rx, ry, rw, rh = region_px(orb, mon)
                         roi = self.capture.grab_region(rx, ry, rw, rh)
-                        if roi is None or roi.size == 0:
-                            readings[name] = None
+                        visible = hud_digits_visible(roi)
+                        if self._hud_ok[name] != visible:
+                            self._hud_ok[name] = visible
+                            self.events.put(("log",
+                                f"{name.upper()}: HUD {'виден' if visible else 'не виден (загрузка/переход) — пауза'}"))
+                        if not visible:
+                            self.logic.process(name, None)
                             continue
-                        # bright-pixel HUD presence test on the ROI
-                        roi_bgr = cv2.cvtColor(roi, cv2.COLOR_BGRA2BGR) if roi.shape[2] == 4 else roi
-                        bright = (roi_bgr.max(axis=2) > 200).sum()
-                        if bright <= 15:
-                            readings[name] = None
-                            self.events.put(("log", f"{name.upper()}: HUD absent (loading/transition)"))
-                            continue
-                        todo.append(name)
+                        self.engine.last_region[name] = (rx, ry, rw, rh)
+                        rois[name] = roi   # один захват на тик: и HUD-тест, и OCR
 
-                    # Parallel OCR of all enabled+present regions (re-grabs internally,
-                    # but the grab is negligible; keeps engine self-contained)
-                    futures = {name: pool.submit(self.engine.read_region, self.capture,
-                               getattr(self.config, name), screen, name) for name in todo}
-                    pcts = {}
+                    futures = {n: pool.submit(self.engine.read_roi, r, n)
+                               for n, r in rois.items()}
                     for name, fut in futures.items():
                         try:
-                            r = fut.result()
+                            r = fut.result(timeout=OCR_TIMEOUT + 2)
                         except Exception:
                             r = None
                         readings[name] = r
-                        if r:
-                            pcts[name] = r[0] / r[1] * 100
-                            action = self.logic.process(name, r)
-                            if action:
-                                self.events.put(("action", action))
-                                self.logic.press(getattr(self.config, name).key)
-                        else:
-                            self.logic.process(name, None)
+                        action = self.logic.process(name, r)
+                        if action:
+                            self.events.put(("action", action))
+                            err = self.logic.press(getattr(self.config, name).key)
+                            if err:
+                                self.events.put(("log", f"ОШИБКА: {err}"))
 
+                    pcts = dict(self.logic.last_pct)
                     self.events.put(("readings", readings, pcts, frame, screen))
-                    time.sleep(self.config.check_interval)
                 except Exception as e:
                     self.events.put(("error", f"{e}\n{traceback.format_exc()}"))
-                    time.sleep(1.0)
+                    self.stop_event.wait(1.0)
+                # интервал минус уже потраченное время; wait прерывается STOP-ом
+                elapsed = time.perf_counter() - t0
+                self.stop_event.wait(max(0.05, self.config.check_interval - elapsed))
 
-    # ---- event pump ----
+    # ---- насос событий (главный поток) ----
 
     def _pump(self):
         try:
@@ -764,31 +851,38 @@ class GuiApp:
                 kind = ev[0]
                 if kind == "log":
                     self.log(ev[1])
+                elif kind == "kill":
+                    self.toggle_kill()
                 elif kind == "action":
                     self.log(ev[1])
                     self.status.config(text=ev[1], fg="#ff2a2a")
                 elif kind == "error":
-                    self.log(f"ERROR: {ev[1]}")
-                    self.status.config(text="ERROR (see log)", fg="#ff2a2a")
+                    self.log(f"ОШИБКА: {ev[1]}")
+                    self.status.config(text="ОШИБКА (см. лог)", fg="#ff2a2a")
                 elif kind == "readings":
                     _, readings, pcts, frame, screen = ev
-                    self.readings = readings
-                    self.pcts = pcts
-                    hp = pcts.get("hp"); mp = pcts.get("mp")
+                    hp, mp = pcts.get("hp"), pcts.get("mp")
                     txt = f"HP: {hp:.0f}%" if hp is not None else "HP: --"
                     txt += f"   MP: {mp:.0f}%" if mp is not None else "   MP: --"
                     self.status.config(text=txt, fg="#6a5aff")
                     if self.debug_var.get():
-                        if self.debug_view is None:
+                        if self.debug_view is None or not self.debug_view.win.winfo_exists():
                             self.debug_view = DebugView(self.root)
-                        self.debug_view.show(frame, self.engine, screen, self.config,
-                                             readings, pcts)
+                        self.debug_view.show(frame, self.engine, screen,
+                                             self.config, readings, pcts)
         except queue.Empty:
             pass
         self.root.after(150, self._pump)
 
     def _on_close(self):
-        self.running = False
+        self.stop_event.set()
+        if self.thread is not None:
+            self.thread.join(timeout=2.0)
+        if sys.platform == "win32":
+            try:
+                keyboard.unhook_all_hotkeys()
+            except Exception:
+                pass
         try:
             self.config.save(CONFIG_PATH)
         except OSError:
@@ -800,6 +894,16 @@ class GuiApp:
 
 
 def main():
+    if sys.platform == "win32":
+        # DPI-awareness: захват в физических пикселях -> цифры чётче -> OCR точнее
+        import ctypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
+                pass
     config = FlaskConfig.load(CONFIG_PATH)
     app = GuiApp(config)
     app.run()
