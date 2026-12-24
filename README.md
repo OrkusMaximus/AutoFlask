@@ -2,6 +2,9 @@
 
 Нажимает клавиши зелий (1 / 2) в Path of Exile 2, когда HP или MP опускается ниже заданного порога.
 
+### Что нового в v3.1.3
+- HP читается верно, когда слева в зоне стоит щит/ward: парсер берёт правое число/число, склейка «30»+«789» убрана.
+
 ### Что нового в v3.1.2
 - HP больше не застревает после первого чтения: фильтр максимума адаптируется к шуму OCR.
 - Меньше промахов в цифрах (шумоподавление + авто-порог бинаризации); счётчик HP не улетает за 200%.
@@ -43,6 +46,9 @@
 # autoFlask (English)
 
 Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a threshold you set.
+
+### What's new in v3.1.3
+- HP reads correctly when a shield/ward sits to the left in the region: the parser takes the rightmost num/num, killing the «30»+«789» merge.
 
 ### What's new in v3.1.2
 - HP no longer gets stuck after the first reading: the max-value filter adapts to OCR noise.

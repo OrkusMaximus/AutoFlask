@@ -48,7 +48,7 @@ except ImportError:          # GUI покажет понятную диагно�
 if sys.platform == "win32":
     import keyboard
 
-APP_VERSION = "3.1.2"
+APP_VERSION = "3.1.3"
 
 # Maelstrom palette (wiki: синтезы/maelstrom-palitra-konvenciya)
 BG    = "#06030c"   # фон
@@ -315,17 +315,17 @@ def hud_digits_visible(roi: Optional[np.ndarray]) -> bool:
 # ---------------- Парсер и OCR ----------------
 
 def parse_fraction(text: str) -> Optional[Tuple[int, int]]:
-    """'520/461' -> (520, 461). Переполнение — ЛЕГАЛЬНОЕ значение, цифры НЕ режем.
-    Мусор отсекаем строгим fullmatch и абсурдным соотношением cur/mx (>4x)."""
-    t = re.sub(r"[^0-9/]", "", text or "")
-    m = re.fullmatch(r"(\d{1,7})/(\d{1,7})", t)
-    if not m:
+    """'520/461' -> (520, 461). Слева может стоять соседнее число (щит/ward) -
+    берём самый ПРАВЫЙ паттерн число/число. Переполнение легально, мусор режется
+    отношением cur/mx."""
+    last = None
+    for mm in re.finditer(r"(\d{1,7})\s*/\s*(\d{1,7})", text or ""):
+        last = mm
+    if last is None:
         return None
-    cur, mx = int(m.group(1)), int(m.group(2))
-    if mx <= 0:
+    cur, mx = int(last.group(1)), int(last.group(2))
+    if mx <= 0 or cur > mx * MAX_OVERFLOW_RATIO:
         return None
-    if cur > mx * MAX_OVERFLOW_RATIO:
-        return None                      # '30200/461' — мусор, а не overflow
     return cur, mx
 
 
