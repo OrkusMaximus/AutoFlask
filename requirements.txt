@@ -1,6 +1,7 @@
-mss==9.0.1
-opencv-python==4.8.1.78
-numpy==1.24.3
+mss==10.2.0
+opencv-python==5.1.0.95
+numpy==2.5.5
 keyboard==0.13.5
 pyautogui==0.9.54
-Pillow==10.0.1
+Pillow==13.0.0
+pytesseract==0.3.13

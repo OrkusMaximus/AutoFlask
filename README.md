@@ -18,12 +18,13 @@
 - **Key** - какую клавишу нажимать (1 или 2).
 - **Check interval** - как часто проверяется экран (секунды). Меньше = быстрее реакция, больше нагрузка на CPU.
 - **Confirm reads** - сколько раз подряд должно быть замечено низкое значение перед нажатием. 1 = мгновенно.
+- **Cooldown** - минимальная пауза между нажатиями зелья (секунды). 0 = без паузы.
 - **Debug view** - открывает окно, показывающее что программа видит на экране.
-- **Profile menu** - пресеты разрешений (QHD, FHD, UWQHD, ...).
 - **File menu** - сохранение / загрузка настроек.
 
 ### Примечания
 - Во время загрузочных экранов и переходов между локациями зелья НЕ нажимаются (программа видит что на экране нет цифр и остаётся в покое).
+- Если HP или MP выше максимума (переполнение) - зелье не тратится.
 - Настройки сохраняются в `config.json` рядом с программой.
 
 ---
@@ -48,10 +49,11 @@ Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a t
 - **Key** - which key to press (1 or 2).
 - **Check interval** - how often the screen is checked (seconds). Lower = faster reaction, higher CPU.
 - **Confirm reads** - how many times in a row it must see the low value before pressing. 1 = instant.
+- **Cooldown** - minimum pause between flask presses (seconds). 0 = no pause.
 - **Debug view** - opens a window showing what the program sees on screen.
-- **Profile menu** - resolution presets (QHD, FHD, UWQHD, ...).
 - **File menu** - save / load your settings.
 
 ### Notes
 - During loading screens and location transitions the flasks are NOT pressed (the program sees there are no numbers on screen and stays idle).
+- If HP or MP goes above its maximum (overflow), the flask is not wasted.
 - Settings are saved to `config.json` next to the program.
