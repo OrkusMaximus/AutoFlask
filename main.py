@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-autoFlask v3 — авто-фласки для Path of Exile 2 (переписанная v2).
+autoFlask v3.2 — авто-фласки для Path of Exile 2.
 
-Главные исправления против v2:
-  1. ПЕРЕПОЛНЕНИЕ HP/MP (cur > max, напр. "520/461") больше НЕ ломает логику.
-     Старый парсер обрезал ведущие цифры: "520/461" -> "20/461" = 4% -> спам
-     фласки на полном здоровье; "500/440" -> "0" -> чтение отбрасывалось.
-     Теперь overflow = полный ресурс (>= 100%), нажатий нет, цифры не режутся.
-  2. Мусор OCR отсекается фильтром стабильности знаменателя (max HP/MP меняется
-     редко), а не обрезанием цифр.
-  3. mss: отдельный экземпляр на поток (mss не потокобезопасен; v2 дёргал один
-     экземпляр из трёх потоков одновременно).
-  4. Хоткей F8 не трогает tkinter из чужого потока (tkinter не потокобезопасен).
-  5. STOP через Event: цикл просыпается сразу, нет двойных циклов STOP->START.
-  6. Один захват региона на тик (HUD-проверка и OCR по одному ROI),
-     timeout у tesseract, троттлинг логов, атомарное сохранение конфига,
-     валидация настроек/клавиш, ротация лога, DPI-awareness.
+Что нового против v3.1.4 (распознавание цифр в двух малых ROI):
+  1. Сегментация по цвету: цифры почти белые (яркие во ВСЕХ каналах), фон/орб/
+     блики насыщенные -> маска "яркий И ахроматичный" вместо gray+Otsu.
+  2. Чистка connected components: мусор у краёв ROI и вне базовой линии цифр
+     отбрасывается. Если ROI узкий и цифры касаются краёв — смягчённый проход.
+  3. Чёрное на белом + нормализация высоты глифа ~44px (вместо фиксированного x4).
+  4. OCR через image_to_data: confidence-гейт + повтор с psm 6.
+  5. Парсер нормализует буквы-двойники (O->0, l->1, S->5...), '|'/'!' -> '/',
+     потерянный слэш восстанавливается по двум группам цифр.
+  6. hud_digits_visible по min-каналу: цветной орб больше не считается "цифрами".
+  7. Fallback на классический Otsu (инвертированный), если маска пуста.
+  8. Вид -> "Сохранить ROI-снимок": hp/mp_roi.png + hp/mp_thresh.png для калибровки.
+
+Все фиксы v3 сохранены: переполнение cur>max = полный ресурс; фильтр стабильности
+знаменателя; mss thread-local; F8 не трогает tkinter из чужого потока; STOP через
+Event; один захват региона на тик; timeout tesseract; атомарный конфиг; DPI-aware.
 """
 import sys
 import os
@@ -48,37 +50,44 @@ except ImportError:          # GUI покажет понятную диагно�
 if sys.platform == "win32":
     import keyboard
 
-APP_VERSION = "3.1.4"
+APP_VERSION = "3.2.0"
 
-# Maelstrom palette (wiki: синтезы/maelstrom-palitra-konvenciya)
-BG    = "#06030c"   # фон
-PANEL = "#14142e"   # панели, кнопки, поля
-RED   = "#ff1a1a"   # алый акцент
-RED2  = "#ff2a2a"   # красный (статусы)
-IND   = "#6a5aff"   # индиго
-IND2  = "#8888ff"   # светло-индиго (лог, подписи)
-TXT   = "#e8e0e0"   # текст
-DIM   = "#5a5470"   # приглушённое (disabled)
-EDGE  = "#2a2440"   # тонкие границы
-HOVER = "#241640"   # подсветка кнопок
+# Maelstrom palette
+BG    = "#06030c"
+PANEL = "#14142e"
+RED   = "#ff1a1a"
+RED2  = "#ff2a2a"
+IND   = "#6a5aff"
+IND2  = "#8888ff"
+TXT   = "#e8e0e0"
+DIM   = "#5a5470"
+EDGE  = "#2a2440"
+HOVER = "#241640"
 
-OCR_CONFIG = "--psm 7 -c tessedit_char_whitelist=0123456789/,"
-OCR_TIMEOUT = 3.0            # сек; зависший tesseract не вешает цикл
-MAX_OVERFLOW_RATIO = 2.0     # cur > mx*2 — мусор OCR (вставка цифры), не overflow
-HUD_BRIGHT_MIN = 15          # минимум ярких пикселей, чтобы считать HUD видимым
-HUD_MISS_LIMIT = 3           # подряд пропавших тиков перед паузой (debounce мигания HUD)
-
+# ---------------- OCR-настройки (крути, если что-то не так) ----------------
+OCR_CONFIG       = "--psm 7 -c tessedit_char_whitelist=0123456789/,"
+OCR_CONFIG_RETRY = "--psm 6 -c tessedit_char_whitelist=0123456789/,"
+OCR_TIMEOUT   = 3.0        # сек; зависший tesseract не вешает цикл
+OCR_MIN_CONF  = 60.0       # предпочитаемая уверенность; ниже — повтор psm 6
+OCR_SOFT_CONF = 45.0       # минимальная уверенность для приёма чтения
+TEXT_V_MIN    = 140        # минимальная яркость текста (если текст тусклый — снизь)
+TEXT_SAT_KEEP = 0.70       # min-канал >= 0.70*max -> пиксель почти белый (текст)
+TEXT_GROW_V   = 110        # дорастание антиалиасных краёв вокруг ядра глифа
+TEXT_TARGET_H = 44         # целевая высота глифа для tesseract, px
+MAX_OVERFLOW_RATIO = 2.0   # cur > mx*2 — мусор OCR (вставка цифры), не overflow
+HUD_TEXT_MIN   = 165       # min-канал яркости для "цифры видны"
+HUD_BRIGHT_MIN = 15        # минимум ярких пикселей, чтобы считать HUD видимым
+HUD_MISS_LIMIT = 3         # подряд пропавших тиков перед паузой
 
 def _app_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent
     return Path(__file__).parent
 
-
 LOG_PATH = _app_dir() / "autoFlask.log"
 CONFIG_PATH = _app_dir() / "config.json"
 
-# Регионы цифр (доли экрана), откалиброваны на реальном HUD PoE2 2559x1439.
+# Регионы цифр (доли экрана) — два малых прямоугольника, НЕ орбы.
 HP_REGION = (0.004, 0.740, 0.115, 0.036)
 MP_REGION = (0.890, 0.740, 0.106, 0.036)
 HP_ORB = (0.090, 0.763)
@@ -87,7 +96,6 @@ MP_ORB = (0.952, 0.763)
 _VALID_KEYS = (set("abcdefghijklmnopqrstuvwxyz0123456789")
                | {f"f{i}" for i in range(1, 13)} | {"space", "tab"})
 
-
 def sanitize_key(k) -> str:
     """Пустая строка = невалидная клавиша (вызывающий оставит прежнюю)."""
     if not isinstance(k, str):
@@ -95,11 +103,9 @@ def sanitize_key(k) -> str:
     k = k.strip().lower()
     return k if k in _VALID_KEYS else ""
 
-
 def _bar(pct: int, width: int = 12) -> str:
     filled = max(0, min(width, pct * width // 100))
     return "▓" * filled + "░" * (width - filled)
-
 
 def _num(v, typ, default, lo, hi):
     try:
@@ -107,7 +113,6 @@ def _num(v, typ, default, lo, hi):
     except (TypeError, ValueError):
         return default
     return max(lo, min(hi, x))
-
 
 # ---------------- Конфигурация ----------------
 
@@ -123,7 +128,6 @@ class OrbConfig:
     orb_fx: float = 0.0
     orb_fy: float = 0.0
 
-
 @dataclass
 class FlaskConfig:
     hp: OrbConfig = field(default_factory=lambda: OrbConfig(
@@ -137,8 +141,8 @@ class FlaskConfig:
         region_fw=MP_REGION[2], region_fh=MP_REGION[3],
         orb_fx=MP_ORB[0], orb_fy=MP_ORB[1]))
     check_interval: float = 0.25
-    confirm_reads: int = 2       # 2 подряд подтверждённых чтения -> гасит одиночный мусор OCR
-    press_cooldown: float = 2.0  # сек между нажатиями одной фласки (не тратит заряды впустую)
+    confirm_reads: int = 2
+    press_cooldown: float = 2.0
     killswitch: str = "f8"
     debug_view: bool = False
 
@@ -193,7 +197,6 @@ class FlaskConfig:
             cfg.debug_view = data["debug_view"]
         return cfg
 
-
 # ---------------- Tesseract: самодиагностика ----------------
 
 def setup_tesseract(diag: List[str]) -> bool:
@@ -217,7 +220,7 @@ def setup_tesseract(diag: List[str]) -> bool:
             d(f"TESSDATA_PREFIX={bundle}")
         elif os.path.exists(sub_eng):
             os.environ["TESSDATA_PREFIX"] = os.path.join(bundle, "tessdata")
-            d(f"TESSDATA_PREFIX={bundle}\\tessdata")
+            d(f"TESSDATA_PREFIX={bundle}tessdata")
         else:
             d("ВНИМАНИЕ: eng.traineddata не найден в сборке")
     else:
@@ -232,7 +235,6 @@ def setup_tesseract(diag: List[str]) -> bool:
             return True
     d("ОШИБКА: tesseract.exe не найден")
     return False
-
 
 def tesseract_selftest(diag: List[str]) -> Optional[str]:
     """Один крошечный OCR-вызов доказывает, что стек жив. Возвращает текст или None."""
@@ -255,7 +257,6 @@ def tesseract_selftest(diag: List[str]) -> Optional[str]:
     except Exception as e:
         diag.append(f"selftest ИСКЛЮЧЕНИЕ: {e}")
         return None
-
 
 # ---------------- Захват экрана (потокобезопасный) ----------------
 
@@ -294,7 +295,6 @@ class ScreenCapture:
         except Exception:
             return None
 
-
 def region_px(orb: OrbConfig, mon: dict) -> Tuple[int, int, int, int]:
     x = mon["left"] + int(mon["width"] * orb.region_fx)
     y = mon["top"] + int(mon["height"] * orb.region_fy)
@@ -302,67 +302,160 @@ def region_px(orb: OrbConfig, mon: dict) -> Tuple[int, int, int, int]:
     h = max(1, int(mon["height"] * orb.region_fh))
     return x, y, w, h
 
-
 def hud_digits_visible(roi: Optional[np.ndarray]) -> bool:
-    """Дешёвая проверка: есть ли яркие пиксели цифр в регионе (нет HUD -> нет цифр)."""
+    """min-канал: белый текст ярок во ВСЕХ каналах, цветной орб/фон — нет.
+    (alpha=255 у mss на min не влияет, конвертация не нужна)"""
     if roi is None or roi.size == 0:
         return False
-    bgr = (cv2.cvtColor(roi, cv2.COLOR_BGRA2BGR)
-           if roi.ndim == 3 and roi.shape[2] == 4 else roi)
-    return int((bgr.max(axis=2) > 200).sum()) > HUD_BRIGHT_MIN
-
+    minc = roi.min(axis=2) if roi.ndim == 3 else roi
+    return int((minc > HUD_TEXT_MIN).sum()) > HUD_BRIGHT_MIN
 
 # ---------------- Парсер и OCR ----------------
 
+# LSTM-движок tesseract игнорирует whitelist -> буквы приходят; нормализуем
+# похожие символы. Вертикальная палка между цифрами — почти всегда misread '/'.
+_OCR_FIX = str.maketrans({
+    "O": "0", "o": "0", "Q": "0", "D": "0",
+    "I": "1", "l": "1", "i": "1",
+    "Z": "2", "z": "2", "S": "5", "s": "5", "B": "8",
+    "G": "6", "b": "6", "g": "9", "q": "9",
+    "|": "/", "!": "/", "\\": "/",
+    ",": "", ".": "", "'": "", "`": "",
+})
+
 def parse_fraction(text: str) -> Optional[Tuple[int, int]]:
-    """'520/461' -> (520, 461). Слева может стоять соседнее число (щит/ward) -
+    """'520/461' -> (520, 461). Слева может стоять соседнее число (щит/ward) —
     берём самый ПРАВЫЙ паттерн число/число. Переполнение легально, мусор режется
-    отношением cur/mx."""
+    отношением cur/mx. Если слэш потерян и групп ровно две — считаем их cur/max."""
+    t = (text or "").translate(_OCR_FIX)
     last = None
-    for mm in re.finditer(r"(\d{1,7})\s*/\s*(\d{1,7})", text or ""):
+    for mm in re.finditer(r"(\d{1,7})\s*/\s*(\d{1,7})", t):
         last = mm
-    if last is None:
-        return None
-    cur, mx = int(last.group(1)), int(last.group(2))
+    if last is not None:
+        cur, mx = int(last.group(1)), int(last.group(2))
+    else:
+        groups = re.findall(r"\d{1,7}", t)
+        if len(groups) != 2:
+            return None
+        cur, mx = int(groups[0]), int(groups[1])
     if mx <= 0 or cur > mx * MAX_OVERFLOW_RATIO:
         return None
     return cur, mx
 
-
 class OcrEngine:
-    """ROI -> gray -> white padding -> x4 cubic -> medianBlur -> Otsu -> psm7 whitelist."""
+    """Два малых ROI с цифрами -> маска 'яркий И ахроматичный' -> чистка
+    компонент -> чёрное на белом -> OCR с confidence. Если маска пуста —
+    классический Otsu-fallback (инвертированный)."""
 
     def __init__(self):
         self.last_raw: Dict[str, str] = {"hp": "", "mp": ""}
         self.last_thresh: Dict[str, Optional[np.ndarray]] = {"hp": None, "mp": None}
         self.last_region: Dict[str, Optional[tuple]] = {"hp": None, "mp": None}
+        self.last_roi: Dict[str, Optional[np.ndarray]] = {"hp": None, "mp": None}
+
+    @staticmethod
+    def _text_mask(bgr: np.ndarray):
+        """Возвращает (маска глифов 0/1, медианная высота глифа) или (None, 0)."""
+        maxc = cv2.medianBlur(bgr.max(axis=2), 3)
+        minc = cv2.medianBlur(bgr.min(axis=2), 3)
+        core = ((maxc >= TEXT_V_MIN) &
+                (minc >= TEXT_SAT_KEEP * maxc)).astype(np.uint8)
+        # гистерезис: возвращаем антиалиасные края глифов (смешаны с фоном)
+        grow = cv2.dilate(core, np.ones((3, 3), np.uint8))
+        mask = grow & (maxc >= TEXT_GROW_V).astype(np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE,
+                                cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3)))
+        n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        H, W = mask.shape
+
+        def collect(strict: bool):
+            comps = []
+            for i in range(1, n):
+                x, y, w, h, area = stats[i]
+                # блики/фон лезут с краёв ROI; цифры обычно стоят внутри с зазором
+                if strict and (x <= 1 or y <= 1 or x + w >= W - 1 or y + h >= H - 1):
+                    continue
+                h_lo = 0.15 * H if strict else 0.12 * H
+                h_hi = 0.98 * H if strict else H
+                w_hi = 0.65 * W if strict else 0.85 * W
+                a_lo = 8 if strict else 6
+                if h_lo <= h <= h_hi and w <= w_hi and area >= a_lo:
+                    comps.append((i, y + h, h))        # (id, низ, высота)
+            return comps
+
+        # строгий проход; если ROI узкий и цифры касаются краёв — смягчённый
+        comps = collect(strict=True) or collect(strict=False)
+        if not comps:
+            return None, 0
+        max_h = max(c[2] for c in comps)
+        tall = [c for c in comps if c[2] >= 0.6 * max_h]   # относительно, не от H
+        baseline = statistics.median(c[1] for c in tall)
+        keep = [c[0] for c in comps if abs(c[1] - baseline) <= max(3, 0.18 * H)]
+        if not keep:
+            return None, 0
+        out = np.isin(lab, keep).astype(np.uint8)
+        return out, statistics.median(c[2] for c in tall)
+
+    @staticmethod
+    def _fallback_preprocess(roi: np.ndarray) -> np.ndarray:
+        gray = roi if roi.ndim == 2 else cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+        gray = cv2.medianBlur(gray, 3)
+        _, th = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        big = cv2.resize(th, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        return cv2.copyMakeBorder(big, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=255)
 
     @staticmethod
     def preprocess(roi: np.ndarray) -> np.ndarray:
         if roi.ndim == 3 and roi.shape[2] == 4:
             roi = cv2.cvtColor(roi, cv2.COLOR_BGRA2BGR)
-        gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-        gray = cv2.copyMakeBorder(gray, 10, 10, 10, 10,
-                                  cv2.BORDER_CONSTANT, value=255)
-        big = cv2.resize(gray, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
-        big = cv2.medianBlur(big, 3)
-        _, thresh = cv2.threshold(big, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        return thresh
+        if roi.ndim == 2:
+            return OcrEngine._fallback_preprocess(roi)
+        mask, glyph_h = OcrEngine._text_mask(roi)
+        if mask is None:
+            return OcrEngine._fallback_preprocess(roi)
+        ys, xs = np.where(mask)
+        crop = mask[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+        scale = float(np.clip(TEXT_TARGET_H / max(glyph_h, 1), 0.75, 6.0))
+        img = 255 - crop * 255                     # чёрные цифры на белом
+        interp = cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA
+        big = cv2.resize(img, None, fx=scale, fy=scale, interpolation=interp)
+        _, big = cv2.threshold(big, 127, 255, cv2.THRESH_BINARY)
+        return cv2.copyMakeBorder(big, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=255)
+
+    @staticmethod
+    def _ocr(img: np.ndarray, config: str) -> Tuple[str, float]:
+        """OCR + взвешенная уверенность по словам."""
+        try:
+            d = pytesseract.image_to_data(img, config=config, timeout=OCR_TIMEOUT,
+                                          output_type=pytesseract.Output.DICT)
+        except Exception:
+            return "", 0.0
+        words = [(t, float(c)) for t, c in zip(d["text"], d["conf"])
+                 if t.strip() and float(c) >= 0]
+        if not words:
+            return "", 0.0
+        text = " ".join(t for t, _ in words)
+        conf = sum(c * len(t) for t, c in words) / sum(len(t) for t, _ in words)
+        return text, conf
 
     def read_roi(self, roi: np.ndarray, name: str) -> Optional[Tuple[int, int]]:
-        """OCR по УЖЕ захваченному ROI (v2 захватывал регион дважды за тик)."""
+        """OCR по УЖЕ захваченному ROI (один захват на тик)."""
         if pytesseract is None or roi is None or roi.size == 0:
             return None
+        self.last_roi[name] = roi
         thresh = self.preprocess(roi)
         self.last_thresh[name] = thresh
-        try:
-            text = pytesseract.image_to_string(thresh, config=OCR_CONFIG,
-                                               timeout=OCR_TIMEOUT)
-        except Exception:
-            text = ""
-        self.last_raw[name] = text.strip()
-        return parse_fraction(text)
-
+        text, conf = self._ocr(thresh, OCR_CONFIG)
+        parsed = parse_fraction(text)
+        if parsed is None or conf < OCR_MIN_CONF:      # второй шанс: psm 6
+            text2, conf2 = self._ocr(thresh, OCR_CONFIG_RETRY)
+            p2 = parse_fraction(text2)
+            if p2 is not None and (parsed is None or conf2 > conf):
+                text, conf, parsed = text2, conf2, p2
+        self.last_raw[name] = f"{text} [{conf:.0f}%]"  # confidence виден в Debug
+        if parsed is not None and conf >= OCR_SOFT_CONF:
+            return parsed
+        return None
 
 class ReadingFilter:
     """Отсев мусора OCR по стабильности знаменателя.
@@ -390,9 +483,6 @@ class ReadingFilter:
             self.maxes.append(mx)
             self._pending, self._pending_n = None, 0
             return reading
-        # знаменатель резко изменился: мусор или реальный ап максимума.
-        # Кандидат тот же, если в допуске _pending (шум OCR 777/776/778),
-        # а не при строгом равенстве — иначе фильтр не адаптируется.
         if self._pending is not None and abs(mx - self._pending) <= self.tol * self._pending:
             self._pending_n += 1
         else:
@@ -403,7 +493,6 @@ class ReadingFilter:
             self._pending, self._pending_n = None, 0
             return reading
         return None
-
 
 # ---------------- Логика фласок ----------------
 
@@ -417,7 +506,7 @@ class FlaskLogic:
         self.streak = {"hp": 0, "mp": 0}
         self.last_action = {"hp": 0.0, "mp": 0.0}
         self.last_pct: Dict[str, Optional[float]] = {"hp": None, "mp": None}
-        self.killswitch = False          # bool-присваивание атомарно (GIL)
+        self.killswitch = False
 
     def process(self, name: str, raw: Optional[Tuple[int, int]]) -> Optional[str]:
         orb = getattr(self.config, name)
@@ -425,16 +514,16 @@ class FlaskLogic:
             self.streak[name] = 0
             return None
         reading = self.filters[name].accept(raw)
-        if reading is None:              # HUD нет / OCR-мусор -> сброс, без действий
+        if reading is None:
             self.streak[name] = 0
             return None
-        cur, mx = reading                # mx > 0 гарантирован парсером
+        cur, mx = reading
         pct = cur / mx * 100.0
         self.last_pct[name] = pct
         if cur <= 0:                     # персонаж мёртв — фласки бесполезны
             self.streak[name] = 0
             return None
-        if pct >= 100.0:                 # ПОЛНЫЕ баки, включая переполнение cur > mx
+        if pct >= 100.0:                 # ПОЛНЫЕ баки, включая переполнение
             self.streak[name] = 0
             return None
         if pct < orb.threshold:
@@ -461,7 +550,6 @@ class FlaskLogic:
             return None
         except Exception as e:
             return f"не удалось нажать '{key}': {e}"
-
 
 # ---------------- Debug-окно ----------------
 
@@ -505,7 +593,6 @@ class DebugView:
         self.info.delete("1.0", tk.END)
         self.info.insert(tk.END, "\n".join(lines))
 
-
 # ---------------- GUI ----------------
 
 class GuiApp:
@@ -513,7 +600,7 @@ class GuiApp:
         self.config = config
         self.diag: List[str] = []
         self.stop_event = threading.Event()
-        self.stop_event.set()            # изначально остановлено
+        self.stop_event.set()
         self.thread: Optional[threading.Thread] = None
         self.events: queue.Queue = queue.Queue()
         self._hud_ok: Dict[str, Optional[bool]] = {"hp": None, "mp": None}
@@ -566,6 +653,7 @@ class GuiApp:
                          activebackground="#6a5aff", activeforeground="#ff1a1a")
         m_view.add_command(label="Debug-окно", command=self._toggle_debug,
                            accelerator="Ctrl+D")
+        m_view.add_command(label="Сохранить ROI-снимок", command=self._save_rois)
         m_view.add_command(label="Очистить лог",
                            command=lambda: self.log_text.delete("1.0", tk.END))
         mb.add_cascade(label="Вид", menu=m_view)
@@ -600,6 +688,28 @@ class GuiApp:
 
     def _toggle_debug(self):
         self.debug_var.set(not self.debug_var.get())
+
+    def _save_rois(self):
+        """Сохраняет сырой ROI и то, что видит OCR — для калибровки регионов."""
+        saved = []
+        for name in ("hp", "mp"):
+            roi = self.engine.last_roi.get(name)
+            th = self.engine.last_thresh.get(name)
+            try:
+                if roi is not None:
+                    p = _app_dir() / f"{name}_roi.png"
+                    cv2.imwrite(str(p), roi)
+                    saved.append(p.name)
+                if th is not None:
+                    p = _app_dir() / f"{name}_thresh.png"
+                    cv2.imwrite(str(p), th)
+                    saved.append(p.name)
+            except Exception as e:
+                self.log(f"ROI-снимок {name}: ошибка {e}")
+        if saved:
+            self.log("ROI-снимок сохранён: " + ", ".join(saved))
+        else:
+            self.log("ROI-снимок: нет кадров — нажми START и подожди пару тиков")
 
     def _show_about(self):
         messagebox.showinfo("autoFlask",
@@ -680,7 +790,6 @@ class GuiApp:
             ttk.Checkbutton(row, text="Вкл", variable=en).pack(side=tk.LEFT)
             th = tk.IntVar(value=orb.threshold)
             ttk.Label(row, text="Порог:").pack(side=tk.LEFT, padx=(15, 4))
-            # tk.Scale пишет целые в IntVar; ttk.Scale писал float (TclError в v2)
             sc = tk.Scale(row, from_=0, to=100, variable=th,
                           orient=tk.HORIZONTAL, showvalue=False,
                           bg=PANEL, fg=TXT, troughcolor=BG, bd=2,
@@ -723,7 +832,6 @@ class GuiApp:
                     textvariable=self.cooldown_var, width=5).pack(side=tk.LEFT, padx=(4, 12))
         self.debug_var = tk.BooleanVar(value=self.config.debug_view)
         ttk.Checkbutton(inner, text="Debug", variable=self.debug_var).pack(side=tk.LEFT)
-        # живое включение debug без перезапуска (в v2 флаг не обновлялся)
         self.debug_var.trace_add(
             "write", lambda *a: setattr(self.config, "debug_view", self.debug_var.get()))
 
@@ -752,8 +860,6 @@ class GuiApp:
 
         if sys.platform == "win32":
             try:
-                # ВАЖНО: из потока keyboard-хука НЕЛЬЗЯ трогать tkinter.
-                # Хоткей только кладёт событие в очередь; UI обновляет _pump.
                 keyboard.add_hotkey(self.config.killswitch,
                                     lambda: self.events.put(("kill",)))
             except Exception as e:
@@ -806,7 +912,6 @@ class GuiApp:
 
     @staticmethod
     def _safe_get(var, default):
-        """Tk-переменная может содержать мусор (ручной ввод в Spinbox) -> TclError."""
         try:
             return var.get()
         except Exception:
@@ -832,11 +937,11 @@ class GuiApp:
             if k:
                 orb.key = k
             else:
-                v["key"].set(orb.key)    # невалидную клавишу молча откатываем
+                v["key"].set(orb.key)
 
     def start(self):
         if self.thread is not None and self.thread.is_alive():
-            return                       # защита от двойного цикла
+            return
         self._apply_panel_values()
         try:
             self.config.save(CONFIG_PATH)
@@ -852,7 +957,7 @@ class GuiApp:
                  f"подтв.={self.config.confirm_reads}, кулдаун={self.config.press_cooldown}s)")
 
     def stop(self):
-        self.stop_event.set()            # цикл проснётся сразу, даже посреди sleep
+        self.stop_event.set()
         if self.thread is not None:
             self.thread.join(timeout=4.0)
         self.btn_start.config(state="normal")
@@ -927,7 +1032,6 @@ class GuiApp:
                 except Exception as e:
                     self.events.put(("error", f"{e}\n{traceback.format_exc()}"))
                     self.stop_event.wait(1.0)
-                # интервал минус уже потраченное время; wait прерывается STOP-ом
                 elapsed = time.perf_counter() - t0
                 self.stop_event.wait(max(0.05, self.config.check_interval - elapsed))
 
@@ -986,10 +1090,8 @@ class GuiApp:
     def run(self):
         self.root.mainloop()
 
-
 def main():
     if sys.platform == "win32":
-        # DPI-awareness: захват в физических пикселях -> цифры чётче -> OCR точнее
         import ctypes
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -1001,7 +1103,6 @@ def main():
     config = FlaskConfig.load(CONFIG_PATH)
     app = GuiApp(config)
     app.run()
-
 
 if __name__ == "__main__":
     main()
