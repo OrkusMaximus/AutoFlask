@@ -48,7 +48,7 @@ except ImportError:          # GUI покажет понятную диагно�
 if sys.platform == "win32":
     import keyboard
 
-APP_VERSION = "3.1.3"
+APP_VERSION = "3.1.4"
 
 # Maelstrom palette (wiki: синтезы/maelstrom-palitra-konvenciya)
 BG    = "#06030c"   # фон
@@ -330,7 +330,7 @@ def parse_fraction(text: str) -> Optional[Tuple[int, int]]:
 
 
 class OcrEngine:
-    """ROI -> gray -> x4 cubic -> бинаризация 127 -> psm7 whitelist."""
+    """ROI -> gray -> white padding -> x4 cubic -> medianBlur -> Otsu -> psm7 whitelist."""
 
     def __init__(self):
         self.last_raw: Dict[str, str] = {"hp": "", "mp": ""}
@@ -342,6 +342,8 @@ class OcrEngine:
         if roi.ndim == 3 and roi.shape[2] == 4:
             roi = cv2.cvtColor(roi, cv2.COLOR_BGRA2BGR)
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+        gray = cv2.copyMakeBorder(gray, 10, 10, 10, 10,
+                                  cv2.BORDER_CONSTANT, value=255)
         big = cv2.resize(gray, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
         big = cv2.medianBlur(big, 3)
         _, thresh = cv2.threshold(big, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
