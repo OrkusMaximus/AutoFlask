@@ -48,7 +48,7 @@ except ImportError:          # GUI покажет понятную диагно�
 if sys.platform == "win32":
     import keyboard
 
-APP_VERSION = "3.1.1"
+APP_VERSION = "3.1.2"
 
 # Maelstrom palette (wiki: синтезы/maelstrom-palitra-konvenciya)
 BG    = "#06030c"   # фон
@@ -64,7 +64,7 @@ HOVER = "#241640"   # подсветка кнопок
 
 OCR_CONFIG = "--psm 7 -c tessedit_char_whitelist=0123456789/,"
 OCR_TIMEOUT = 3.0            # сек; зависший tesseract не вешает цикл
-MAX_OVERFLOW_RATIO = 4.0     # cur > mx*4 — почти наверняка мусор OCR, не overflow
+MAX_OVERFLOW_RATIO = 2.0     # cur > mx*2 — мусор OCR (вставка цифры), не overflow
 HUD_BRIGHT_MIN = 15          # минимум ярких пикселей, чтобы считать HUD видимым
 HUD_MISS_LIMIT = 3           # подряд пропавших тиков перед паузой (debounce мигания HUD)
 
@@ -343,7 +343,8 @@ class OcrEngine:
             roi = cv2.cvtColor(roi, cv2.COLOR_BGRA2BGR)
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         big = cv2.resize(gray, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
-        _, thresh = cv2.threshold(big, 127, 255, cv2.THRESH_BINARY)
+        big = cv2.medianBlur(big, 3)
+        _, thresh = cv2.threshold(big, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         return thresh
 
     def read_roi(self, roi: np.ndarray, name: str) -> Optional[Tuple[int, int]]:
@@ -387,8 +388,10 @@ class ReadingFilter:
             self.maxes.append(mx)
             self._pending, self._pending_n = None, 0
             return reading
-        # знаменатель резко изменился: мусор или реальный ап максимума
-        if self._pending == mx:
+        # знаменатель резко изменился: мусор или реальный ап максимума.
+        # Кандидат тот же, если в допуске _pending (шум OCR 777/776/778),
+        # а не при строгом равенстве — иначе фильтр не адаптируется.
+        if self._pending is not None and abs(mx - self._pending) <= self.tol * self._pending:
             self._pending_n += 1
         else:
             self._pending, self._pending_n = mx, 1

@@ -2,6 +2,10 @@
 
 Нажимает клавиши зелий (1 / 2) в Path of Exile 2, когда HP или MP опускается ниже заданного порога.
 
+### Что нового в v3.1.2
+- HP больше не застревает после первого чтения: фильтр максимума адаптируется к шуму OCR.
+- Меньше промахов в цифрах (шумоподавление + авто-порог бинаризации); счётчик HP не улетает за 200%.
+
 ### Что нового в v3.1.1
 - HP / MP логируются стабильнее: детектор HUD не дёргается на одиночных пропавших кадрах (пауза только после трёх подряд).
 
@@ -39,6 +43,10 @@
 # autoFlask (English)
 
 Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a threshold you set.
+
+### What's new in v3.1.2
+- HP no longer gets stuck after the first reading: the max-value filter adapts to OCR noise.
+- Fewer digit misreads (denoise + adaptive binarization); the HP counter no longer jumps past 200%.
 
 ### What's new in v3.1.1
 - Steadier HP / MP logging: the HUD detector no longer flaps on single dropped frames (pause only after three in a row).
