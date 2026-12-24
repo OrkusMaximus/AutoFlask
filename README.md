@@ -2,6 +2,10 @@
 
 Нажимает клавиши зелий (1 / 2) в Path of Exile 2, когда HP или MP опускается ниже заданного порога.
 
+### Что нового в v3.1
+- Тёмная тема Maelstrom: баннер, статус-полоса, зоны HP / MP с живыми полосами порога.
+- Кнопки СТАРТ / СТОП / KILL с подсветкой; журнал и окно Debug - в едином стиле.
+
 ### Что делает
 - Следит за цифрами HP и MP на экране.
 - Когда HP или MP падает ниже порога - нажимает нужную клавишу зелья.
@@ -32,6 +36,10 @@
 # autoFlask (English)
 
 Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a threshold you set.
+
+### What's new in v3.1
+- Maelstrom dark theme: banner, status strip, HP / MP zones with live threshold bars.
+- START / STOP / KILL buttons with hover highlight; log and debug view restyled.
 
 ### What it does
 - Watches the HP and MP numbers on your screen.

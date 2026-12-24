@@ -48,7 +48,19 @@ except ImportError:          # GUI покажет понятную диагно�
 if sys.platform == "win32":
     import keyboard
 
-APP_VERSION = "3.0"
+APP_VERSION = "3.1"
+
+# Maelstrom palette (wiki: синтезы/maelstrom-palitra-konvenciya)
+BG    = "#06030c"   # фон
+PANEL = "#14142e"   # панели, кнопки, поля
+RED   = "#ff1a1a"   # алый акцент
+RED2  = "#ff2a2a"   # красный (статусы)
+IND   = "#6a5aff"   # индиго
+IND2  = "#8888ff"   # светло-индиго (лог, подписи)
+TXT   = "#e8e0e0"   # текст
+DIM   = "#5a5470"   # приглушённое (disabled)
+EDGE  = "#2a2440"   # тонкие границы
+HOVER = "#241640"   # подсветка кнопок
 
 OCR_CONFIG = "--psm 7 -c tessedit_char_whitelist=0123456789/,"
 OCR_TIMEOUT = 3.0            # сек; зависший tesseract не вешает цикл
@@ -81,6 +93,11 @@ def sanitize_key(k) -> str:
         return ""
     k = k.strip().lower()
     return k if k in _VALID_KEYS else ""
+
+
+def _bar(pct: int, width: int = 12) -> str:
+    filled = max(0, min(width, pct * width // 100))
+    return "▓" * filled + "░" * (width - filled)
 
 
 def _num(v, typ, default, lo, hi):
@@ -445,13 +462,13 @@ class FlaskLogic:
 class DebugView:
     def __init__(self, root):
         self.win = tk.Toplevel(root)
-        self.win.title("autoFlask — Debug: что видит OCR")
+        self.win.title(f"▓▒░ autoFlask DEBUG v{APP_VERSION} ░▒▓")
         self.win.geometry("1000x700")
-        self.win.configure(bg="#06030c")
-        self.canvas = tk.Label(self.win, bg="#06030c")
+        self.win.configure(bg=BG)
+        self.canvas = tk.Label(self.win, bg=BG)
         self.canvas.pack(fill=tk.BOTH, expand=True)
-        self.info = tk.Text(self.win, height=8, bg="#06030c", fg="#8888ff",
-                            font=("Consolas", 9))
+        self.info = tk.Text(self.win, height=8, bg=BG, fg=IND2,
+                            font=("Consolas", 9), relief=tk.FLAT)
         self.info.pack(fill=tk.X)
         self._photo = None
 
@@ -463,7 +480,7 @@ class DebugView:
             for name, orb in (("hp", config.hp), ("mp", config.mp)):
                 ox, oy = int(w * orb.region_fx), int(h * orb.region_fy)
                 ow, oh = int(w * orb.region_fw), int(h * orb.region_fh)
-                color = (0, 0, 255) if name == "hp" else (255, 128, 0)
+                color = (26, 26, 255) if name == "hp" else (255, 90, 106)
                 cv2.rectangle(disp, (ox, oy), (ox + ow, oy + oh), color, 2)
             scale = min(990 / w, 620 / h)
             if scale < 1:
@@ -496,23 +513,20 @@ class GuiApp:
         self._hud_ok: Dict[str, Optional[bool]] = {"hp": None, "mp": None}
 
         self.root = tk.Tk()
-        self.root.title(f"autoFlask v{APP_VERSION} — PoE2")
-        self.root.geometry("640x780")
-        self.root.configure(bg="#06030c")
+        self.root.title(f"▓▒░ autoFlask v{APP_VERSION} ░▒▓")
+        self.root.geometry("660x840")
+        self.root.configure(bg=BG)
         self.root.resizable(False, False)
 
         style = ttk.Style()
         style.theme_use("clam")
-        style.configure("TFrame", background="#06030c")
-        style.configure("TLabel", background="#06030c", foreground="#e8e0e0",
+        style.configure("TLabel", background=BG, foreground=TXT,
                         font=("Segoe UI", 10))
-        style.configure("TLabelframe", background="#06030c", foreground="#ff1a1a",
-                        font=("Segoe UI", 10, "bold"))
-        style.configure("TLabelframe.Label", background="#06030c", foreground="#ff1a1a")
-        style.configure("TButton", background="#14142e", foreground="#e8e0e0",
-                        font=("Segoe UI", 10), borderwidth=1)
-        style.map("TButton", background=[("active", "#6a5aff")])
-        style.configure("TCheckbutton", background="#06030c", foreground="#e8e0e0")
+        style.configure("TCheckbutton", background=BG, foreground=TXT)
+        style.map("TCheckbutton", background=[("active", BG)])
+        style.configure("TSpinbox", fieldbackground=PANEL, background=PANEL,
+                        foreground=TXT, arrowcolor=IND2, bordercolor=EDGE,
+                        lightcolor=PANEL, darkcolor=PANEL)
 
         self.capture = ScreenCapture()
         self.engine = OcrEngine()
@@ -582,7 +596,7 @@ class GuiApp:
 
     def _show_about(self):
         messagebox.showinfo("autoFlask",
-                            f"autoFlask v{APP_VERSION}\n\n"
+                            f"▓▒░  AUTOFLASK v{APP_VERSION}  ░▒▓\n\n"
                             "Авто-фласки PoE2 через OCR цифр HP/MP.\n"
                             "Переполнение (cur > max) = полный ресурс, без нажатий.\n"
                             "Анти-спам: HUD-проверка + confirm reads + кулдаун.")
@@ -601,72 +615,125 @@ class GuiApp:
 
     # ---- UI ----
 
+    def _flat_button(self, parent, text, fg, command,
+                     font=("Segoe UI", 12, "bold"), padx=20, state=tk.NORMAL):
+        b = tk.Button(parent, text=text, command=command, bg=PANEL, fg=fg,
+                      font=font, relief=tk.FLAT, bd=0, padx=padx, pady=6,
+                      activebackground=IND, activeforeground=TXT,
+                      disabledforeground=DIM, state=state,
+                      highlightthickness=1, highlightbackground=EDGE,
+                      highlightcolor=EDGE)
+
+        def _enter(e, bb=b):
+            if str(bb["state"]) == "normal":
+                bb.config(bg=HOVER)
+
+        def _leave(e, bb=b):
+            if str(bb["state"]) == "normal":
+                bb.config(bg=PANEL)
+
+        b.bind("<Enter>", _enter)
+        b.bind("<Leave>", _leave)
+        return b
+
+    def _set_status(self, text: str, fg: str):
+        self.status.config(text=text, fg=fg)
+
     def _build_ui(self):
-        self.status = tk.Label(self.root, text="Остановлено",
-                               font=("Segoe UI", 13, "bold"),
-                               bg="#06030c", fg="#ff1a1a")
-        self.status.pack(pady=8)
+        banner = tk.Label(self.root, text="▓▒░  AUTOFLASK  ░▒▓",
+                          font=("Consolas", 16, "bold"), bg=BG, fg=RED)
+        banner.pack(pady=(12, 0))
+        sub = tk.Label(self.root, text="PoE2 · авто-зелья по OCR · HP/MP",
+                       font=("Segoe UI", 9), bg=BG, fg=IND2)
+        sub.pack()
+
+        strip = tk.Frame(self.root, bg=PANEL)
+        strip.pack(fill=tk.X, pady=(8, 4))
+        self.status = tk.Label(strip, text="○ ОСТАНОВЛЕНО", anchor=tk.W,
+                               font=("Consolas", 11, "bold"), bg=PANEL, fg=RED,
+                               padx=12, pady=5)
+        self.status.pack(fill=tk.X)
 
         self.orb_vars = {}
-        for name, title in (("hp", "HP-фласка"), ("mp", "MP-фласка")):
+        for name, title, accent in (("hp", "HP", RED), ("mp", "MP", IND)):
             orb = getattr(self.config, name)
-            fr = ttk.LabelFrame(self.root, text=title, padding=10)
-            fr.pack(fill=tk.X, padx=10, pady=5)
+            fr = tk.LabelFrame(self.root, bg=BG, highlightbackground=accent,
+                               highlightcolor=accent, highlightthickness=1, bd=0)
+            fr.pack(fill=tk.X, padx=12, pady=6)
+            tk.Label(fr, text=title, font=("Consolas", 22, "bold"),
+                     bg=BG, fg=accent).pack(anchor=tk.W, padx=10, pady=(6, 0))
+            row = tk.Frame(fr, bg=BG)
+            row.pack(fill=tk.X, padx=10, pady=(4, 8))
             en = tk.BooleanVar(value=orb.enabled)
-            ttk.Checkbutton(fr, text="Вкл", variable=en).pack(side=tk.LEFT)
+            ttk.Checkbutton(row, text="Вкл", variable=en).pack(side=tk.LEFT)
             th = tk.IntVar(value=orb.threshold)
-            ttk.Label(fr, text="Порог:").pack(side=tk.LEFT, padx=(15, 4))
-            # command вместо variable: ttk.Scale не пишет float в IntVar (TclError в v2)
-            sc = ttk.Scale(fr, from_=0, to=100, value=orb.threshold,
-                           command=lambda val, var=th: var.set(int(float(val))))
+            ttk.Label(row, text="Порог:").pack(side=tk.LEFT, padx=(15, 4))
+            # tk.Scale пишет целые в IntVar; ttk.Scale писал float (TclError в v2)
+            sc = tk.Scale(row, from_=0, to=100, variable=th,
+                          orient=tk.HORIZONTAL, showvalue=False,
+                          bg=PANEL, fg=TXT, troughcolor=BG, bd=2,
+                          sliderrelief=tk.RAISED, activebackground=IND,
+                          highlightthickness=0)
             sc.pack(side=tk.LEFT, fill=tk.X, expand=True)
-            tl = ttk.Label(fr, text=f"{orb.threshold}%",
-                           font=("Segoe UI", 10, "bold"), foreground="#ff2a2a")
+            tl = tk.Label(row, text=f"{_bar(orb.threshold)} {orb.threshold}%",
+                          font=("Consolas", 10, "bold"), bg=BG, fg=accent)
             tl.pack(side=tk.LEFT, padx=6)
-            th.trace_add("write", lambda *a, t=tl, v=th: t.config(text=f"{v.get()}%"))
+            th.trace_add("write",
+                         lambda *a, t=tl, v=th: t.config(text=f"{_bar(v.get())} {v.get()}%"))
             kv = tk.StringVar(value=orb.key)
-            ttk.Label(fr, text="Клавиша:").pack(side=tk.LEFT, padx=(15, 4))
-            ttk.Entry(fr, textvariable=kv, width=4, font=("Consolas", 10, "bold"),
-                      justify=tk.CENTER).pack(side=tk.LEFT)
+            ttk.Label(row, text="Клавиша:").pack(side=tk.LEFT, padx=(15, 4))
+            tk.Entry(row, textvariable=kv, width=4, font=("Consolas", 12, "bold"),
+                     justify=tk.CENTER, bg=PANEL, fg=TXT, insertbackground=RED,
+                     relief=tk.FLAT, highlightthickness=1,
+                     highlightbackground=EDGE, highlightcolor=accent
+                     ).pack(side=tk.LEFT, ipady=2)
             self.orb_vars[name] = {"enabled": en, "threshold": th, "key": kv,
                                    "scale": sc}
 
-        opt = ttk.LabelFrame(self.root, text="Параметры", padding=10)
-        opt.pack(fill=tk.X, padx=10, pady=5)
-        ttk.Label(opt, text="Интервал (с):").pack(side=tk.LEFT)
+        opt = tk.LabelFrame(self.root, text="ПАРАМЕТРЫ", bg=BG, fg=IND2,
+                            highlightbackground=EDGE, highlightcolor=EDGE,
+                            highlightthickness=1, bd=0,
+                            font=("Segoe UI", 9, "bold"))
+        opt.pack(fill=tk.X, padx=12, pady=6)
+        inner = tk.Frame(opt, bg=BG)
+        inner.pack(fill=tk.X, padx=8, pady=6)
+        ttk.Label(inner, text="Интервал (с):").pack(side=tk.LEFT)
         self.interval_var = tk.DoubleVar(value=self.config.check_interval)
-        ttk.Spinbox(opt, from_=0.05, to=3.0, increment=0.05,
+        ttk.Spinbox(inner, from_=0.05, to=3.0, increment=0.05,
                     textvariable=self.interval_var, width=5).pack(side=tk.LEFT, padx=(4, 12))
-        ttk.Label(opt, text="Подтв. чтений:").pack(side=tk.LEFT)
+        ttk.Label(inner, text="Подтв. чтений:").pack(side=tk.LEFT)
         self.confirm_var = tk.IntVar(value=self.config.confirm_reads)
-        ttk.Spinbox(opt, from_=1, to=10, textvariable=self.confirm_var,
+        ttk.Spinbox(inner, from_=1, to=10, textvariable=self.confirm_var,
                     width=4).pack(side=tk.LEFT, padx=6)
-        ttk.Label(opt, text="Кулдаун (с):").pack(side=tk.LEFT, padx=(10, 0))
+        ttk.Label(inner, text="Кулдаун (с):").pack(side=tk.LEFT, padx=(10, 0))
         self.cooldown_var = tk.DoubleVar(value=self.config.press_cooldown)
-        ttk.Spinbox(opt, from_=0.0, to=10.0, increment=0.5,
+        ttk.Spinbox(inner, from_=0.0, to=10.0, increment=0.5,
                     textvariable=self.cooldown_var, width=5).pack(side=tk.LEFT, padx=(4, 12))
         self.debug_var = tk.BooleanVar(value=self.config.debug_view)
-        ttk.Checkbutton(opt, text="Debug", variable=self.debug_var).pack(side=tk.LEFT)
+        ttk.Checkbutton(inner, text="Debug", variable=self.debug_var).pack(side=tk.LEFT)
         # живое включение debug без перезапуска (в v2 флаг не обновлялся)
         self.debug_var.trace_add(
             "write", lambda *a: setattr(self.config, "debug_view", self.debug_var.get()))
 
-        bf = ttk.Frame(self.root)
-        bf.pack(fill=tk.X, padx=10, pady=8)
-        self.btn_start = ttk.Button(bf, text="СТАРТ", command=self.start)
+        bf = tk.Frame(self.root, bg=BG)
+        bf.pack(fill=tk.X, padx=12, pady=8)
+        self.btn_start = self._flat_button(bf, "▶ СТАРТ", RED, self.start)
         self.btn_start.pack(side=tk.LEFT, padx=4)
-        self.btn_stop = ttk.Button(bf, text="СТОП", command=self.stop, state="disabled")
+        self.btn_stop = self._flat_button(bf, "■ СТОП", IND2, self.stop,
+                                          state=tk.DISABLED)
         self.btn_stop.pack(side=tk.LEFT, padx=4)
-        self.btn_kill = tk.Button(bf, text="KILL: OFF", command=self.toggle_kill,
-                                  bg="#14142e", fg="#e8e0e0", font=("Segoe UI", 10),
-                                  activebackground="#ff1a1a", activeforeground="#e8e0e0",
-                                  relief=tk.FLAT, borderwidth=0, padx=10, pady=4)
+        self.btn_kill = self._flat_button(bf, "✕ KILL: OFF", TXT, self.toggle_kill,
+                                          font=("Segoe UI", 10), padx=12)
         self.btn_kill.pack(side=tk.LEFT, padx=4)
 
-        lf = ttk.LabelFrame(self.root, text="Лог", padding=5)
-        lf.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
-        self.log_text = tk.Text(lf, height=16, bg="#06030c", fg="#8888ff",
-                                wrap=tk.WORD, font=("Consolas", 9), relief=tk.FLAT)
+        lf = tk.LabelFrame(self.root, text="ЖУРНАЛ", bg=BG, fg=IND2,
+                           highlightbackground=EDGE, highlightcolor=EDGE,
+                           highlightthickness=1, bd=0,
+                           font=("Segoe UI", 9, "bold"))
+        lf.pack(fill=tk.BOTH, expand=True, padx=12, pady=(6, 12))
+        self.log_text = tk.Text(lf, height=14, bg=BG, fg=IND2, wrap=tk.WORD,
+                                font=("Consolas", 9), relief=tk.FLAT,
+                                insertbackground=IND2, padx=6, pady=4)
         self.log_text.pack(fill=tk.BOTH, expand=True)
 
         if sys.platform == "win32":
@@ -692,14 +759,14 @@ class GuiApp:
             for line in self.diag[n0:]:
                 self.log(line)
             if res is not None:
-                self.status.config(text="Готово", fg="#8888ff")
+                self._set_status("◇ ГОТОВ · OCR ОТВЕЧАЕТ", IND)
                 if res != "7":
                     self.log(f"selftest прочитал {res!r} вместо '7' — шрифт мелкий, "
                              "но tesseract отвечает (не критично)")
             else:
-                self.status.config(text="Tesseract НЕ РАБОТАЕТ — см. лог", fg="#ff2a2a")
+                self._set_status("▲ TESSERACT НЕ РАБОТАЕТ — СМОТРИ ЛОГ", RED2)
         else:
-            self.status.config(text="Tesseract НЕ НАЙДЕН — см. лог", fg="#ff2a2a")
+            self._set_status("▲ TESSERACT НЕ НАЙДЕН — СМОТРИ ЛОГ", RED2)
         m = self.capture.monitor()
         self.log(f"экран: {m['width']}x{m['height']}")
 
@@ -766,6 +833,7 @@ class GuiApp:
         self.thread.start()
         self.btn_start.config(state="disabled")
         self.btn_stop.config(state="normal")
+        self._set_status("● РАБОТА · ЖДЁМ ЧТЕНИЙ", IND)
         self.log(f"СТАРТ (интервал={self.config.check_interval}s, "
                  f"подтв.={self.config.confirm_reads}, кулдаун={self.config.press_cooldown}s)")
 
@@ -775,15 +843,15 @@ class GuiApp:
             self.thread.join(timeout=4.0)
         self.btn_start.config(state="normal")
         self.btn_stop.config(state="disabled")
-        self.status.config(text="Остановлено", fg="#ff1a1a")
+        self._set_status("○ ОСТАНОВЛЕНО", RED)
         self.log("СТОП")
 
     def toggle_kill(self):
         """Вызывается ТОЛЬКО из главного потока (через очередь событий)."""
         self.logic.killswitch = not self.logic.killswitch
         on = self.logic.killswitch
-        self.btn_kill.config(text="KILL: ON" if on else "KILL: OFF",
-                             bg="#ff1a1a" if on else "#14142e")
+        self.btn_kill.config(text="✕ KILL: ON" if on else "✕ KILL: OFF",
+                             bg=RED if on else PANEL)
         self.log(f"KILL {'ON' if on else 'OFF'}")
 
     # ---- рабочий цикл ----
@@ -855,16 +923,16 @@ class GuiApp:
                     self.toggle_kill()
                 elif kind == "action":
                     self.log(ev[1])
-                    self.status.config(text=ev[1], fg="#ff2a2a")
+                    self._set_status("● " + ev[1], RED2)
                 elif kind == "error":
                     self.log(f"ОШИБКА: {ev[1]}")
-                    self.status.config(text="ОШИБКА (см. лог)", fg="#ff2a2a")
+                    self._set_status("▲ ОШИБКА — СМОТРИ ЛОГ", RED2)
                 elif kind == "readings":
                     _, readings, pcts, frame, screen = ev
                     hp, mp = pcts.get("hp"), pcts.get("mp")
-                    txt = f"HP: {hp:.0f}%" if hp is not None else "HP: --"
-                    txt += f"   MP: {mp:.0f}%" if mp is not None else "   MP: --"
-                    self.status.config(text=txt, fg="#6a5aff")
+                    htxt = f"{_bar(int(hp))} {hp:.0f}%" if hp is not None else f"{_bar(0)} --"
+                    mtxt = f"{_bar(int(mp))} {mp:.0f}%" if mp is not None else f"{_bar(0)} --"
+                    self._set_status(f"● HP {htxt}   MP {mtxt}", IND)
                     if self.debug_var.get():
                         if self.debug_view is None or not self.debug_view.win.winfo_exists():
                             self.debug_view = DebugView(self.root)
