@@ -4,3 +4,4 @@ dist/
 *.spec
 tesseract.exe
 eng.traineddata
+autoFlask.log

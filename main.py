@@ -655,6 +655,7 @@ class GuiApp:
         self.status.pack(fill=tk.X)
 
         self.orb_vars = {}
+        self.live_labels = {}
         for name, title, accent in (("hp", "HP", RED), ("mp", "MP", IND)):
             orb = getattr(self.config, name)
             fr = tk.LabelFrame(self.root, bg=BG, highlightbackground=accent,
@@ -662,6 +663,10 @@ class GuiApp:
             fr.pack(fill=tk.X, padx=12, pady=6)
             tk.Label(fr, text=title, font=("Consolas", 22, "bold"),
                      bg=BG, fg=accent).pack(anchor=tk.W, padx=10, pady=(6, 0))
+            live = tk.Label(fr, text="--", font=("Consolas", 30, "bold"),
+                            bg=BG, fg=TXT)
+            live.pack(anchor=tk.W, padx=10, pady=(0, 2))
+            self.live_labels[name] = live
             row = tk.Frame(fr, bg=BG)
             row.pack(fill=tk.X, padx=10, pady=(4, 8))
             en = tk.BooleanVar(value=orb.enabled)
@@ -725,6 +730,8 @@ class GuiApp:
         self.btn_kill = self._flat_button(bf, "✕ KILL: OFF", TXT, self.toggle_kill,
                                           font=("Segoe UI", 10), padx=12)
         self.btn_kill.pack(side=tk.LEFT, padx=4)
+        tk.Label(bf, text=f"{self.config.killswitch.upper()} — авари-стоп",
+                 font=("Segoe UI", 9), bg=BG, fg=DIM).pack(side=tk.LEFT, padx=(10, 4))
 
         lf = tk.LabelFrame(self.root, text="ЖУРНАЛ", bg=BG, fg=IND2,
                            highlightbackground=EDGE, highlightcolor=EDGE,
@@ -933,6 +940,11 @@ class GuiApp:
                     htxt = f"{_bar(int(hp))} {hp:.0f}%" if hp is not None else f"{_bar(0)} --"
                     mtxt = f"{_bar(int(mp))} {mp:.0f}%" if mp is not None else f"{_bar(0)} --"
                     self._set_status(f"● HP {htxt}   MP {mtxt}", IND)
+                    for nm, pct in (("hp", hp), ("mp", mp)):
+                        lv = self.live_labels[nm]
+                        thr = self.orb_vars[nm]["threshold"].get()
+                        lv.config(text=f"{pct:.0f}%" if pct is not None else "--",
+                                  fg=RED if (pct is not None and pct <= thr) else TXT)
                     if self.debug_var.get():
                         if self.debug_view is None or not self.debug_view.win.winfo_exists():
                             self.debug_view = DebugView(self.root)
