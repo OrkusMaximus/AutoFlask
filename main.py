@@ -48,7 +48,7 @@ except ImportError:          # GUI покажет понятную диагно�
 if sys.platform == "win32":
     import keyboard
 
-APP_VERSION = "3.1"
+APP_VERSION = "3.1.1"
 
 # Maelstrom palette (wiki: синтезы/maelstrom-palitra-konvenciya)
 BG    = "#06030c"   # фон
@@ -66,6 +66,7 @@ OCR_CONFIG = "--psm 7 -c tessedit_char_whitelist=0123456789/,"
 OCR_TIMEOUT = 3.0            # сек; зависший tesseract не вешает цикл
 MAX_OVERFLOW_RATIO = 4.0     # cur > mx*4 — почти наверняка мусор OCR, не overflow
 HUD_BRIGHT_MIN = 15          # минимум ярких пикселей, чтобы считать HUD видимым
+HUD_MISS_LIMIT = 3           # подряд пропавших тиков перед паузой (debounce мигания HUD)
 
 
 def _app_dir() -> Path:
@@ -511,6 +512,7 @@ class GuiApp:
         self.thread: Optional[threading.Thread] = None
         self.events: queue.Queue = queue.Queue()
         self._hud_ok: Dict[str, Optional[bool]] = {"hp": None, "mp": None}
+        self._hud_miss: Dict[str, int] = {"hp": 0, "mp": 0}
 
         self.root = tk.Tk()
         self.root.title(f"▓▒░ autoFlask v{APP_VERSION} ░▒▓")
@@ -883,11 +885,18 @@ class GuiApp:
                         rx, ry, rw, rh = region_px(orb, mon)
                         roi = self.capture.grab_region(rx, ry, rw, rh)
                         visible = hud_digits_visible(roi)
-                        if self._hud_ok[name] != visible:
-                            self._hud_ok[name] = visible
+                        if visible:
+                            self._hud_miss[name] = 0
+                            hud_now = True
+                        else:
+                            self._hud_miss[name] += 1
+                            hud_now = (bool(self._hud_ok[name])
+                                       and self._hud_miss[name] <= HUD_MISS_LIMIT)
+                        if self._hud_ok[name] != hud_now:
+                            self._hud_ok[name] = hud_now
                             self.events.put(("log",
-                                f"{name.upper()}: HUD {'виден' if visible else 'не виден (загрузка/переход) — пауза'}"))
-                        if not visible:
+                                f"{name.upper()}: HUD {'виден' if hud_now else 'не виден (загрузка/переход) — пауза'}"))
+                        if not hud_now:
                             self.logic.process(name, None)
                             continue
                         self.engine.last_region[name] = (rx, ry, rw, rh)
