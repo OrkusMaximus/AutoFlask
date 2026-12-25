@@ -2,6 +2,12 @@
 
 Нажимает клавиши зелий (1 / 2) в Path of Exile 2, когда HP или MP опускается ниже заданного порога.
 
+### Что нового в v3.2.5
+- Мгновенная реакция на резкий обвал: если чтение формата «число/число» оказывается на 25 и более процентных пунктов ниже порога — зелье нажимается с первого же чтения, не дожидаясь «Подтв. чтений». Ожидание подтверждений осталось только для пограничных значений и шумовых чтений без слэша (потеря цифр), чтобы не возвращать ложные нажатия.
+- Ускорено распознавание MP: уверенность считается только по цифрам — слова «Mana»/«Health» рядом с числами больше не опускают её ниже порога и не вызывают лишний повторный прогон распознавания (тики MP стали вдвое быстрее).
+- Повторный прогон распознавания (psm 6) выполняется только когда первый не сработал, а не при каждой низкой уверенности.
+- Интервал проверки по умолчанию 0.15 с (было 0.25); минимальная пауза цикла 0.02 с. Задержка «упало HP → нажатие» сократилась примерно вдвое.
+
 ### Что нового в v3.2.4
 - Исправлено чтение HP ≥ 1000: игра печатает тысячи через пробел («1 059/1 059»), из-за чего распознавание давало «1059/1 059» и значение не собиралось — HP показывалось как «--» и зелье не тратилось. Парсер теперь собирает числа из групп цифр (группа справа — ровно 3 цифры), понимает nbsp-разделитель и не путает ward («30 789/789») с разделителями разрядов («30 1 059/1 059»).
 
@@ -72,6 +78,12 @@
 # autoFlask (English)
 
 Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a threshold you set.
+
+### What's new in v3.2.5
+- Instant reaction to hard crashes: a "num/num" reading that lands 25+ percentage points below the threshold presses the flask on the very first read, without waiting for "Confirm reads". Confirmation is kept only for borderline values and slash-less noise readings (lost digits), so false presses do not come back.
+- Faster MP recognition: confidence is computed over digits only — the "Mana"/"Health" words next to the numbers no longer drag it below the gate and no longer trigger an extra recognition pass (MP ticks are ~2x faster).
+- The second recognition pass (psm 6) runs only when the first one failed to parse, not on every low confidence.
+- Default check interval 0.15 s (was 0.25); minimum loop pause 0.02 s. The "HP dropped -> press" latency is roughly halved.
 
 ### What's new in v3.2.4
 - Fixed HP reading at >= 1000: the game prints thousands separated by a space ("1 059/1 059"), so recognition produced "1059/1 059" and the value never assembled — HP showed "--" and the flask never fired. The parser now builds numbers from digit groups (the right group is exactly 3 digits), handles nbsp separators, and tells ward numbers ("30 789/789") apart from digit separators ("30 1 059/1 059").

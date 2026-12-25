@@ -50,7 +50,7 @@ except ImportError:          # GUI покажет понятную диагно�
 if sys.platform == "win32":
     import keyboard
 
-APP_VERSION = "3.2.4"
+APP_VERSION = "3.2.5"
 
 # Maelstrom palette
 BG    = "#06030c"
@@ -71,7 +71,6 @@ HOVER = "#241640"
 OCR_CONFIG       = "--psm 7"
 OCR_CONFIG_RETRY = "--psm 6"
 OCR_TIMEOUT   = 3.0        # сек; зависший tesseract не вешает цикл
-OCR_MIN_CONF  = 60.0       # предпочитаемая уверенность; ниже — повтор psm 6
 OCR_SOFT_CONF = 45.0       # минимальная уверенность для приёма чтения
 TEXT_V_MIN    = 140        # минимальная яркость текста (если текст тусклый — снизь)
 TEXT_SAT_KEEP = 0.70       # min-канал >= 0.70*max -> пиксель почти белый (текст)
@@ -79,6 +78,7 @@ TEXT_GROW_V   = 110        # дорастание антиалиасных кр�
 TEXT_TARGET_H = 44         # целевая высота глифа для tesseract, px
 MAX_OVERFLOW_RATIO = 2.0   # cur > mx*2 — мусор OCR (вставка цифры), не overflow
 NONE_GAP_LIMIT = 4         # подряд пропавших чтений перед сбросом подтверждения
+FAST_DROP_MARGIN = 25.0    # п.п. ниже порога: резкий обвал -> нажатие без confirm
 HUD_TEXT_MIN   = 165       # min-канал яркости для "цифры видны"
 HUD_BRIGHT_MIN = 15        # минимум ярких пикселей, чтобы считать HUD видимым
 HUD_MISS_LIMIT = 3         # подряд пропавших тиков перед паузой
@@ -144,7 +144,7 @@ class FlaskConfig:
         region_fx=MP_REGION[0], region_fy=MP_REGION[1],
         region_fw=MP_REGION[2], region_fh=MP_REGION[3],
         orb_fx=MP_ORB[0], orb_fy=MP_ORB[1]))
-    check_interval: float = 0.25
+    check_interval: float = 0.15
     confirm_reads: int = 2
     press_cooldown: float = 2.0
     killswitch: str = "f8"
@@ -330,6 +330,17 @@ _OCR_FIX = str.maketrans({
     ",": "", ".": "", "'": "", "`": "",
 })
 
+class Parsed(tuple):
+    """(cur, mx) + признак формата чтения: был ли слэш в исходном тексте.
+    Сравнение и распаковка как у обычного tuple — совместимо со всем кодом."""
+    slash: bool  # объявление для типчекера; рантайм даёт __dict__ (у tuple его нет в __slots__)
+
+    def __new__(cls, cur: int, mx: int, slash: bool):
+        self = super().__new__(cls, (cur, mx))
+        self.slash = slash
+        return self
+
+
 def parse_fraction(text: str) -> Optional[Tuple[int, int]]:
     """'520/980' -> (520, 980). Игра печатает тысячи через пробел
     («1 059/1 059»), поэтому числа собираются из групп цифр: группа справа
@@ -364,7 +375,7 @@ def parse_fraction(text: str) -> Optional[Tuple[int, int]]:
         mx = mxs[0]
         for cur in candidates(parts[-2]):
             if 0 <= cur <= mx * MAX_OVERFLOW_RATIO:
-                return cur, mx
+                return Parsed(cur, mx, True)
         return None
 
     groups = re.findall(r"\d{1,7}", t)
@@ -375,7 +386,7 @@ def parse_fraction(text: str) -> Optional[Tuple[int, int]]:
     cur, mx = int(groups[0]), int(groups[1])
     if mx <= 0 or cur > mx * MAX_OVERFLOW_RATIO:
         return None
-    return cur, mx
+    return Parsed(cur, mx, False)
 
 class OcrEngine:
     """Два малых ROI с цифрами -> маска 'яркий И ахроматичный' -> чистка
@@ -458,20 +469,29 @@ class OcrEngine:
         return cv2.copyMakeBorder(big, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=255)
 
     @staticmethod
-    def _ocr(img: np.ndarray, config: str) -> Tuple[str, float]:
-        """OCR + взвешенная уверенность по словам."""
+    def _ocr(img: np.ndarray, config: str) -> Tuple[str, float, float]:
+        """OCR + уверенность по словам. Возвращает (текст, conf_всех, conf_цифр).
+        Гейт по conf_цифр: слова 'Mana'/'Health' рядом с цифрами тянут среднее
+        вниз (реальный кейс: 'Mane 855/855' давал 49% и лишнюю попытку psm 6)."""
         try:
             d = pytesseract.image_to_data(img, config=config, timeout=OCR_TIMEOUT,
                                           output_type=pytesseract.Output.DICT)
         except Exception:
-            return "", 0.0
+            return "", 0.0, 0.0
         words = [(t, float(c)) for t, c in zip(d["text"], d["conf"])
                  if t.strip() and float(c) >= 0]
         if not words:
-            return "", 0.0
+            return "", 0.0, 0.0
         text = " ".join(t for t, _ in words)
-        conf = sum(c * len(t) for t, c in words) / sum(len(t) for t, _ in words)
-        return text, conf
+        tot = sum(len(t) for t, _ in words)
+        conf = sum(c * len(t) for t, c in words) / tot
+        dig = [(t, c) for t, c in words if re.search(r"\d", t)]
+        if dig:
+            dtot = sum(len(t) for t, _ in dig)
+            conf_d = sum(c * len(t) for t, c in dig) / dtot
+        else:
+            conf_d = conf
+        return text, conf, conf_d
 
     def read_roi(self, roi: np.ndarray, name: str) -> Optional[Tuple[int, int]]:
         """OCR по УЖЕ захваченному ROI (один захват на тик)."""
@@ -480,15 +500,15 @@ class OcrEngine:
         self.last_roi[name] = roi
         thresh = self.preprocess(roi)
         self.last_thresh[name] = thresh
-        text, conf = self._ocr(thresh, OCR_CONFIG)
+        text, conf, conf_d = self._ocr(thresh, OCR_CONFIG)
         parsed = parse_fraction(text)
-        if parsed is None or conf < OCR_MIN_CONF:      # второй шанс: psm 6
-            text2, conf2 = self._ocr(thresh, OCR_CONFIG_RETRY)
+        if parsed is None:                               # второй шанс только при провале: psm 6
+            text2, conf2, conf_d2 = self._ocr(thresh, OCR_CONFIG_RETRY)
             p2 = parse_fraction(text2)
-            if p2 is not None and (parsed is None or conf2 > conf):
-                text, conf, parsed = text2, conf2, p2
-        self.last_raw[name] = f"{text} [{conf:.0f}%]"  # confidence виден в Debug
-        if parsed is not None and conf >= OCR_SOFT_CONF:
+            if p2 is not None:
+                text, conf, conf_d, parsed = text2, conf2, conf_d2, p2
+        self.last_raw[name] = f"{text} [{conf_d:.0f}%]"  # confidence виден в Debug
+        if parsed is not None and conf_d >= OCR_SOFT_CONF:
             return parsed
         return None
 
@@ -582,7 +602,12 @@ class FlaskLogic:
             return None
         if pct < orb.threshold:
             self.streak[name] += 1
-            if self.streak[name] >= self.config.confirm_reads:
+            # Резкий обвал (чтение со слэшем глубоко ниже порога) — нажатие сразу:
+            # ожидание confirm_reads стоит целый тик, в бою это может стоить жизни.
+            # Шум потери цифр приходит в основном без слэша — он идёт обычным путём.
+            deep = (getattr(reading, "slash", True)
+                    and pct <= orb.threshold - FAST_DROP_MARGIN)
+            if self.streak[name] >= self.config.confirm_reads or deep:
                 now = time.time()
                 if now - self.last_action[name] >= self.config.press_cooldown:
                     self.last_action[name] = now
@@ -1087,7 +1112,7 @@ class GuiApp:
                     self.events.put(("error", f"{e}\n{traceback.format_exc()}"))
                     self.stop_event.wait(1.0)
                 elapsed = time.perf_counter() - t0
-                self.stop_event.wait(max(0.05, self.config.check_interval - elapsed))
+                self.stop_event.wait(max(0.02, self.config.check_interval - elapsed))
 
     # ---- насос событий (главный поток) ----
 
