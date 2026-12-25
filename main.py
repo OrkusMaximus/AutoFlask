@@ -1,24 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-autoFlask v3.2 — авто-фласки для Path of Exile 2.
+autoFlask — авто-зелья для Path of Exile 2 по OCR цифр HP/MP.
 
-Что нового против v3.1.4 (распознавание цифр в двух малых ROI):
-  1. Сегментация по цвету: цифры почти белые (яркие во ВСЕХ каналах), фон/орб/
-     блики насыщенные -> маска "яркий И ахроматичный" вместо gray+Otsu.
-  2. Чистка connected components: мусор у краёв ROI и вне базовой линии цифр
-     отбрасывается. Если ROI узкий и цифры касаются краёв — смягчённый проход.
-  3. Чёрное на белом + нормализация высоты глифа ~44px (вместо фиксированного x4).
-  4. OCR через image_to_data: confidence-гейт + повтор с psm 6.
-  5. Парсер нормализует буквы-двойники (O->0, l->1, S->5...), '|'/'!' -> '/',
-     потерянный слэш восстанавливается по двум группам цифр.
-  6. hud_digits_visible по min-каналу: цветной орб больше не считается "цифрами".
-  7. Fallback на классический Otsu (инвертированный), если маска пуста.
-  8. Вид -> "Сохранить ROI-снимок": hp/mp_roi.png + hp/mp_thresh.png для калибровки.
-
-Все фиксы v3 сохранены: переполнение cur>max = полный ресурс; фильтр стабильности
-знаменателя; mss thread-local; F8 не трогает tkinter из чужого потока; STOP через
-Event; один захват региона на тик; timeout tesseract; атомарный конфиг; DPI-aware.
+Конвейер: захват двух малых ROI (mss) -> маска глифов «яркий И ахроматичный»
+-> tesseract с confidence-гейтом -> парсер «число/число» (включая тысячи
+через пробел) -> фильтр стабильности знаменателя -> нажатие клавиши зелья.
+История версий: README.md. Настройки: config.json рядом с exe.
 """
 import sys
 import os
@@ -50,7 +38,7 @@ except ImportError:          # GUI покажет понятную диагно�
 if sys.platform == "win32":
     import keyboard
 
-APP_VERSION = "3.2.5"
+APP_VERSION = "3.2.6"
 
 # Maelstrom palette
 BG    = "#06030c"
@@ -373,6 +361,8 @@ def parse_fraction(text: str) -> Optional[Tuple[int, int]]:
         if not mxs:
             return None
         mx = mxs[0]
+        if mx <= 0:                                     # «0/0» — мусор, не ресурс
+            return None
         for cur in candidates(parts[-2]):
             if 0 <= cur <= mx * MAX_OVERFLOW_RATIO:
                 return Parsed(cur, mx, True)
@@ -469,29 +459,24 @@ class OcrEngine:
         return cv2.copyMakeBorder(big, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=255)
 
     @staticmethod
-    def _ocr(img: np.ndarray, config: str) -> Tuple[str, float, float]:
-        """OCR + уверенность по словам. Возвращает (текст, conf_всех, conf_цифр).
-        Гейт по conf_цифр: слова 'Mana'/'Health' рядом с цифрами тянут среднее
-        вниз (реальный кейс: 'Mane 855/855' давал 49% и лишнюю попытку psm 6)."""
+    def _ocr(img: np.ndarray, config: str) -> Tuple[str, float]:
+        """OCR + уверенность. Возвращает (текст, conf). conf считается только по
+        словам с цифрами: слова 'Mana'/'Health' рядом с числами тянут общее
+        среднее вниз (реальный кейс: 'Mane 855/855' давал 49% и лишнюю попытку
+        psm 6). Если цифр в строке нет — используется общая уверенность."""
         try:
             d = pytesseract.image_to_data(img, config=config, timeout=OCR_TIMEOUT,
                                           output_type=pytesseract.Output.DICT)
         except Exception:
-            return "", 0.0, 0.0
+            return "", 0.0
         words = [(t, float(c)) for t, c in zip(d["text"], d["conf"])
                  if t.strip() and float(c) >= 0]
         if not words:
-            return "", 0.0, 0.0
+            return "", 0.0
         text = " ".join(t for t, _ in words)
-        tot = sum(len(t) for t, _ in words)
-        conf = sum(c * len(t) for t, c in words) / tot
-        dig = [(t, c) for t, c in words if re.search(r"\d", t)]
-        if dig:
-            dtot = sum(len(t) for t, _ in dig)
-            conf_d = sum(c * len(t) for t, c in dig) / dtot
-        else:
-            conf_d = conf
-        return text, conf, conf_d
+        dig = [(t, c) for t, c in words if re.search(r"\d", t)] or words
+        tot = sum(len(t) for t, _ in dig)
+        return text, sum(c * len(t) for t, c in dig) / tot
 
     def read_roi(self, roi: np.ndarray, name: str) -> Optional[Tuple[int, int]]:
         """OCR по УЖЕ захваченному ROI (один захват на тик)."""
@@ -500,15 +485,15 @@ class OcrEngine:
         self.last_roi[name] = roi
         thresh = self.preprocess(roi)
         self.last_thresh[name] = thresh
-        text, conf, conf_d = self._ocr(thresh, OCR_CONFIG)
+        text, conf = self._ocr(thresh, OCR_CONFIG)
         parsed = parse_fraction(text)
         if parsed is None:                               # второй шанс только при провале: psm 6
-            text2, conf2, conf_d2 = self._ocr(thresh, OCR_CONFIG_RETRY)
+            text2, conf2 = self._ocr(thresh, OCR_CONFIG_RETRY)
             p2 = parse_fraction(text2)
             if p2 is not None:
-                text, conf, conf_d, parsed = text2, conf2, conf_d2, p2
-        self.last_raw[name] = f"{text} [{conf_d:.0f}%]"  # confidence виден в Debug
-        if parsed is not None and conf_d >= OCR_SOFT_CONF:
+                text, conf, parsed = text2, conf2, p2
+        self.last_raw[name] = f"{text} [{conf:.0f}%]"   # confidence виден в Debug
+        if parsed is not None and conf >= OCR_SOFT_CONF:
             return parsed
         return None
 
@@ -715,12 +700,13 @@ class GuiApp:
     # ---- меню ----
 
     def _build_menu(self):
-        mb = tk.Menu(self.root, bg="#14142e", fg="#e8e0e0",
-                     activebackground="#6a5aff", activeforeground="#ff1a1a",
-                     tearoff=0, borderwidth=0)
+        def menu(parent, **kw):
+            return tk.Menu(parent, tearoff=0, bg=PANEL, fg=TXT,
+                           activebackground=IND, activeforeground=RED, **kw)
+
+        mb = menu(self.root, borderwidth=0)
         self.root.config(menu=mb)
-        m_file = tk.Menu(mb, tearoff=0, bg="#14142e", fg="#e8e0e0",
-                         activebackground="#6a5aff", activeforeground="#ff1a1a")
+        m_file = menu(mb)
         m_file.add_command(label="Сохранить конфиг", command=self._save_config,
                            accelerator="Ctrl+S")
         m_file.add_command(label="Загрузить конфиг...", command=self._load_config,
@@ -728,16 +714,14 @@ class GuiApp:
         m_file.add_separator()
         m_file.add_command(label="Выход", command=self._on_close)
         mb.add_cascade(label="Файл", menu=m_file)
-        m_view = tk.Menu(mb, tearoff=0, bg="#14142e", fg="#e8e0e0",
-                         activebackground="#6a5aff", activeforeground="#ff1a1a")
+        m_view = menu(mb)
         m_view.add_command(label="Debug-окно", command=self._toggle_debug,
                            accelerator="Ctrl+D")
         m_view.add_command(label="Сохранить ROI-снимок", command=self._save_rois)
         m_view.add_command(label="Очистить лог",
                            command=lambda: self.log_text.delete("1.0", tk.END))
         mb.add_cascade(label="Вид", menu=m_view)
-        m_help = tk.Menu(mb, tearoff=0, bg="#14142e", fg="#e8e0e0",
-                         activebackground="#6a5aff", activeforeground="#ff1a1a")
+        m_help = menu(mb)
         m_help.add_command(label="О программе", command=self._show_about)
         mb.add_cascade(label="Справка", menu=m_help)
         self.root.bind("<Control-s>", lambda e: self._save_config())
@@ -761,6 +745,7 @@ class GuiApp:
             self.config = FlaskConfig.load(Path(path))
             self.logic = FlaskLogic(self.config)
             self._sync_ui_from_config()
+            self._sync_kill_button()   # новый logic => killswitch выключен
             self.log(f"Конфиг загружен: {path}")
         except Exception as e:
             messagebox.showerror("Загрузка конфига", str(e))
@@ -801,8 +786,7 @@ class GuiApp:
         for name, v in self.orb_vars.items():
             orb = getattr(self.config, name)
             v["enabled"].set(orb.enabled)
-            v["threshold"].set(orb.threshold)
-            v["scale"].set(orb.threshold)
+            v["threshold"].set(orb.threshold)   # Scale привязан к этому же IntVar
             v["key"].set(orb.key)
         self.confirm_var.set(self.config.confirm_reads)
         self.interval_var.set(self.config.check_interval)
@@ -887,8 +871,7 @@ class GuiApp:
                      relief=tk.FLAT, highlightthickness=1,
                      highlightbackground=EDGE, highlightcolor=accent
                      ).pack(side=tk.LEFT, ipady=2)
-            self.orb_vars[name] = {"enabled": en, "threshold": th, "key": kv,
-                                   "scale": sc}
+            self.orb_vars[name] = {"enabled": en, "threshold": th, "key": kv}
 
         opt = tk.LabelFrame(self.root, text="ПАРАМЕТРЫ", bg=BG, fg=IND2,
                             highlightbackground=EDGE, highlightcolor=EDGE,
@@ -1047,10 +1030,13 @@ class GuiApp:
     def toggle_kill(self):
         """Вызывается ТОЛЬКО из главного потока (через очередь событий)."""
         self.logic.killswitch = not self.logic.killswitch
+        self._sync_kill_button()
+        self.log(f"KILL {'ON' if self.logic.killswitch else 'OFF'}")
+
+    def _sync_kill_button(self):
         on = self.logic.killswitch
         self.btn_kill.config(text="✕ KILL: ON" if on else "✕ KILL: OFF",
                              bg=RED if on else PANEL)
-        self.log(f"KILL {'ON' if on else 'OFF'}")
 
     # ---- рабочий цикл ----
 
@@ -1119,37 +1105,48 @@ class GuiApp:
     def _pump(self):
         try:
             while True:
-                ev = self.events.get_nowait()
-                kind = ev[0]
-                if kind == "log":
-                    self.log(ev[1])
-                elif kind == "kill":
-                    self.toggle_kill()
-                elif kind == "action":
-                    self.log(ev[1])
-                    self._set_status("● " + ev[1], RED2)
-                elif kind == "error":
-                    self.log(f"ОШИБКА: {ev[1]}")
-                    self._set_status("▲ ОШИБКА — СМОТРИ ЛОГ", RED2)
-                elif kind == "readings":
-                    _, readings, pcts, frame, screen = ev
-                    hp, mp = pcts.get("hp"), pcts.get("mp")
-                    htxt = f"{_bar(int(hp))} {hp:.0f}%" if hp is not None else f"{_bar(0)} --"
-                    mtxt = f"{_bar(int(mp))} {mp:.0f}%" if mp is not None else f"{_bar(0)} --"
-                    self._set_status(f"● HP {htxt}   MP {mtxt}", IND)
-                    for nm, pct in (("hp", hp), ("mp", mp)):
-                        lv = self.live_labels[nm]
-                        thr = self.orb_vars[nm]["threshold"].get()
-                        lv.config(text=f"{pct:.0f}%" if pct is not None else "--",
-                                  fg=RED if (pct is not None and pct <= thr) else TXT)
-                    if self.debug_var.get():
-                        if self.debug_view is None or not self.debug_view.win.winfo_exists():
-                            self.debug_view = DebugView(self.root)
-                        self.debug_view.show(frame, self.engine, screen,
-                                             self.config, readings, pcts)
-        except queue.Empty:
-            pass
-        self.root.after(150, self._pump)
+                try:
+                    ev = self.events.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self._handle_event(ev)
+                except Exception as e:
+                    # Исключение одного события не должно убивать насос: иначе
+                    # обновления статуса замирают навсегда, а рабочий поток
+                    # с нажатиями продолжает работать без обратной связи.
+                    self.log(f"ОШИБКА обработки события: {e}")
+        finally:
+            self.root.after(150, self._pump)
+
+    def _handle_event(self, ev):
+        kind = ev[0]
+        if kind == "log":
+            self.log(ev[1])
+        elif kind == "kill":
+            self.toggle_kill()
+        elif kind == "action":
+            self.log(ev[1])
+            self._set_status("● " + ev[1], RED2)
+        elif kind == "error":
+            self.log(f"ОШИБКА: {ev[1]}")
+            self._set_status("▲ ОШИБКА — СМОТРИ ЛОГ", RED2)
+        elif kind == "readings":
+            _, readings, pcts, frame, screen = ev
+            hp, mp = pcts.get("hp"), pcts.get("mp")
+            htxt = f"{_bar(int(hp))} {hp:.0f}%" if hp is not None else f"{_bar(0)} --"
+            mtxt = f"{_bar(int(mp))} {mp:.0f}%" if mp is not None else f"{_bar(0)} --"
+            self._set_status(f"● HP {htxt}   MP {mtxt}", IND)
+            for nm, pct in (("hp", hp), ("mp", mp)):
+                lv = self.live_labels[nm]
+                thr = self.orb_vars[nm]["threshold"].get()
+                lv.config(text=f"{pct:.0f}%" if pct is not None else "--",
+                          fg=RED if (pct is not None and pct <= thr) else TXT)
+            if self.debug_var.get():
+                if self.debug_view is None or not self.debug_view.win.winfo_exists():
+                    self.debug_view = DebugView(self.root)
+                self.debug_view.show(frame, self.engine, screen,
+                                     self.config, readings, pcts)
 
     def _on_close(self):
         self.stop_event.set()

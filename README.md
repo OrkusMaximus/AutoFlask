@@ -2,6 +2,11 @@
 
 Нажимает клавиши зелий (1 / 2) в Path of Exile 2, когда HP или MP опускается ниже заданного порога.
 
+### Что нового в v3.2.6
+- Качество кода: удалено мёртвое вычисление уверенности в OCR; насос событий устойчив к битым событиям (раньше одно исключение замораживало обновление статуса навсегда); кнопка KILL теперь следует за состоянием логики при перезагрузке конфига; палитра меню — через константы; docstring модуля очищен от чейнджлога.
+- Исправлено деление на нуле при OCR-мусоре вида «0/0» — такие чтения теперь отбрасываются.
+- В обычном поведении изменений нет.
+
 ### Что нового в v3.2.5
 - Мгновенная реакция на резкий обвал: если чтение формата «число/число» оказывается на 25 и более процентных пунктов ниже порога — зелье нажимается с первого же чтения, не дожидаясь «Подтв. чтений». Ожидание подтверждений осталось только для пограничных значений и шумовых чтений без слэша (потеря цифр), чтобы не возвращать ложные нажатия.
 - Ускорено распознавание MP: уверенность считается только по цифрам — слова «Mana»/«Health» рядом с числами больше не опускают её ниже порога и не вызывают лишний повторный прогон распознавания (тики MP стали вдвое быстрее).
@@ -78,6 +83,11 @@
 # autoFlask (English)
 
 Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a threshold you set.
+
+### What's new in v3.2.6
+- Code-quality pass: removed a dead confidence computation in OCR; the event pump now survives malformed events (previously one exception froze status updates for good); the KILL button follows the logic state on config reload; menu palette uses constants; module docstring cleaned of the changelog.
+- Fixed a division by zero on OCR garbage like "0/0" — such reads are now discarded.
+- No behavior changes in normal operation.
 
 ### What's new in v3.2.5
 - Instant reaction to hard crashes: a "num/num" reading that lands 25+ percentage points below the threshold presses the flask on the very first read, without waiting for "Confirm reads". Confirmation is kept only for borderline values and slash-less noise readings (lost digits), so false presses do not come back.
