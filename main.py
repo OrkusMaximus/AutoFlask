@@ -50,7 +50,7 @@ except ImportError:          # GUI покажет понятную диагно�
 if sys.platform == "win32":
     import keyboard
 
-APP_VERSION = "3.2.0"
+APP_VERSION = "3.2.1"
 
 # Maelstrom palette
 BG    = "#06030c"
@@ -65,8 +65,11 @@ EDGE  = "#2a2440"
 HOVER = "#241640"
 
 # ---------------- OCR-настройки (крути, если что-то не так) ----------------
-OCR_CONFIG       = "--psm 7 -c tessedit_char_whitelist=0123456789/,"
-OCR_CONFIG_RETRY = "--psm 6 -c tessedit_char_whitelist=0123456789/,"
+# Без tessedit_char_whitelist: на LSTM-движке он зануляет confidence слов,
+# соседних с отфильтрованными (MP-строка «Mana 688/688» давала conf=0).
+# Буквы и мусорные символы отсекает парсер (таблица двойников + regex).
+OCR_CONFIG       = "--psm 7"
+OCR_CONFIG_RETRY = "--psm 6"
 OCR_TIMEOUT   = 3.0        # сек; зависший tesseract не вешает цикл
 OCR_MIN_CONF  = 60.0       # предпочитаемая уверенность; ниже — повтор psm 6
 OCR_SOFT_CONF = 45.0       # минимальная уверенность для приёма чтения
@@ -312,8 +315,9 @@ def hud_digits_visible(roi: Optional[np.ndarray]) -> bool:
 
 # ---------------- Парсер и OCR ----------------
 
-# LSTM-движок tesseract игнорирует whitelist -> буквы приходят; нормализуем
-# похожие символы. Вертикальная палка между цифрами — почти всегда misread '/'.
+# Whitelist не используется (зануляет confidence на LSTM) — буквы приходят в
+# текст; нормализуем похожие символы. Вертикальная палка между цифрами —
+# почти всегда misread '/'.
 _OCR_FIX = str.maketrans({
     "O": "0", "o": "0", "Q": "0", "D": "0",
     "I": "1", "l": "1", "i": "1",

@@ -2,6 +2,13 @@
 
 Нажимает клавиши зелий (1 / 2) в Path of Exile 2, когда HP или MP опускается ниже заданного порога.
 
+### Что нового в v3.2.1
+- Мана (MP) снова читается: фильтр уверенности распознавания больше не отбрасывает верное чтение цифр.
+
+### Что нового в v3.2.0
+- Цифры распознаются по цветовой сегментации: цветной орб больше не путается с текстом.
+- Уверенность распознавания видна в Debug-панели; «Вид» - «Сохранить ROI-снимок» сохраняет кадр и маску для калибровки.
+
 ### Что нового в v3.1.4
 - Точнее распознавание: белое поле вокруг ROI — tesseract больше не режет цифру у края зоны.
 
@@ -49,6 +56,13 @@
 # autoFlask (English)
 
 Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a threshold you set.
+
+### What's new in v3.2.1
+- MP reads again: the recognition confidence gate no longer discards correct digit readings.
+
+### What's new in v3.2.0
+- Digits are recognised via colour segmentation: the coloured orb no longer mixes up with text.
+- Recognition confidence is shown in the debug view; View - Save ROI snapshot saves the frame and mask for calibration.
 
 ### What's new in v3.1.4
 - Sharper recognition: white padding around the ROI so tesseract no longer clips a digit at the region edge.
