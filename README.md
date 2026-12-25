@@ -2,6 +2,11 @@
 
 Нажимает клавиши зелий (1 / 2) в Path of Exile 2, когда HP или MP опускается ниже заданного порога.
 
+### Что нового в v3.2.2
+- HP больше не «скачет» и зелье не тратится впустую на полном баке: резкий скачок текущего числа при неизменном максимуме (980 -> 9 -> 980) распознаётся как шум распознавания и не считается уроном.
+- Чтение без слэша («9 980») с разницей чисел на порядок больше больше не принимается за жизнь/максимум.
+- Реальный обвал HP по-прежнему срабатывает (задержка на один тик, 0.25 с).
+
 ### Что нового в v3.2.1
 - Мана (MP) снова читается: фильтр уверенности распознавания больше не отбрасывает верное чтение цифр.
 
@@ -56,6 +61,11 @@
 # autoFlask (English)
 
 Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a threshold you set.
+
+### What's new in v3.2.2
+- HP no longer "jitters" and no flask is wasted at full: a sharp jump of the current value with a stable max (980 -> 9 -> 980) is treated as recognition noise, not damage.
+- A slash-less reading ("9 980") whose numbers differ by more than an order of magnitude is no longer accepted as current/max.
+- A real HP crash still triggers (one-tick delay, 0.25 s).
 
 ### What's new in v3.2.1
 - MP reads again: the recognition confidence gate no longer discards correct digit readings.

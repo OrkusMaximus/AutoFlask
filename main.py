@@ -50,7 +50,7 @@ except ImportError:          # GUI покажет понятную диагно�
 if sys.platform == "win32":
     import keyboard
 
-APP_VERSION = "3.2.1"
+APP_VERSION = "3.2.2"
 
 # Maelstrom palette
 BG    = "#06030c"
@@ -78,6 +78,7 @@ TEXT_SAT_KEEP = 0.70       # min-канал >= 0.70*max -> пиксель поч
 TEXT_GROW_V   = 110        # дорастание антиалиасных краёв вокруг ядра глифа
 TEXT_TARGET_H = 44         # целевая высота глифа для tesseract, px
 MAX_OVERFLOW_RATIO = 2.0   # cur > mx*2 — мусор OCR (вставка цифры), не overflow
+FALLBACK_MAX_RATIO = 10.0  # две группы без слэша: разница на порядок+ = артефакт
 HUD_TEXT_MIN   = 165       # min-канал яркости для "цифры видны"
 HUD_BRIGHT_MIN = 15        # минимум ярких пикселей, чтобы считать HUD видимым
 HUD_MISS_LIMIT = 3         # подряд пропавших тиков перед паузой
@@ -342,6 +343,10 @@ def parse_fraction(text: str) -> Optional[Tuple[int, int]]:
         if len(groups) != 2:
             return None
         cur, mx = int(groups[0]), int(groups[1])
+        # Слитые группы без слэша: «789 789» — потерянный слэш, а «9 980» —
+        # потерянные цифры первой группы. Разница на порядок+ = артефакт.
+        if max(cur, mx) > FALLBACK_MAX_RATIO * max(1, min(cur, mx)):
+            return None
     if mx <= 0 or cur > mx * MAX_OVERFLOW_RATIO:
         return None
     return cur, mx
@@ -465,28 +470,38 @@ class ReadingFilter:
     """Отсев мусора OCR по стабильности знаменателя.
     max HP/MP меняется редко -> резкий скачок знаменателя подозрителен и
     принимается только после adapt_after одинаковых подряд чтений (смена шмота,
-    уровень). Переполнение (cur > mx) мусор НЕ напоминает и проходит свободно."""
+    уровень). Переполнение (cur > mx) мусор НЕ напоминает и проходит свободно.
+    Симметрично для cur: скачок cur при стабильном mx (980->9->980, потеря
+    цифр/слэша в OCR) - не урон; подозрительное cur принимается после двух
+    подряд согласованных чтений (реальный обвал задерживается на один тик)."""
 
-    def __init__(self, window: int = 6, tol: float = 0.25, adapt_after: int = 3):
+    def __init__(self, window: int = 6, tol: float = 0.25, adapt_after: int = 3,
+                 cur_window: int = 4, cur_tol: float = 0.5):
         self.maxes: deque = deque(maxlen=window)
         self.tol = tol
         self.adapt_after = adapt_after
         self._pending: Optional[int] = None
         self._pending_n = 0
+        self.curs: deque = deque(maxlen=cur_window)
+        self.cur_tol = cur_tol
+        self._cur_pending: Optional[int] = None
+        self._cur_pending_n = 0
 
     def accept(self, reading: Optional[Tuple[int, int]]) -> Optional[Tuple[int, int]]:
         if reading is None:
             self._pending, self._pending_n = None, 0
+            self._cur_pending, self._cur_pending_n = None, 0
             return None
         cur, mx = reading
         if not self.maxes:
             self.maxes.append(mx)
+            self.curs.append(cur)
             return reading
         ref = statistics.median(self.maxes)
         if abs(mx - ref) <= self.tol * ref:
             self.maxes.append(mx)
             self._pending, self._pending_n = None, 0
-            return reading
+            return reading if self._accept_cur(cur) else None
         if self._pending is not None and abs(mx - self._pending) <= self.tol * self._pending:
             self._pending_n += 1
         else:
@@ -495,8 +510,35 @@ class ReadingFilter:
             self.maxes.clear()
             self.maxes.append(mx)
             self._pending, self._pending_n = None, 0
+            self.curs.clear()
+            self._cur_pending, self._cur_pending_n = None, 0
             return reading
         return None
+
+    def _accept_cur(self, cur: int) -> bool:
+        """Cur меняется постепенно; скачок cur при стабильном mx (980->9->980) -
+        шум OCR (потеря цифр/слэша), а не урон. Подозрительное cur принимается
+        только после двух подряд согласованных readings."""
+        if not self.curs:
+            self.curs.append(cur)
+            return True
+        ref = statistics.median(self.curs)
+        if abs(cur - ref) <= self.cur_tol * ref:
+            self.curs.append(cur)
+            self._cur_pending, self._cur_pending_n = None, 0
+            return True
+        if self._cur_pending is not None and abs(cur - self._cur_pending) <= self.cur_tol * self._cur_pending:
+            self._cur_pending_n += 1
+        else:
+            self._cur_pending, self._cur_pending_n = cur, 1
+        if self._cur_pending_n >= 2:
+            # новый режим подтверждён: перестраиваем окно под него, иначе
+            # медиана застряла между старым и новым уровнем и будет осциллировать
+            self.curs.clear()
+            self.curs.append(cur)
+            self._cur_pending, self._cur_pending_n = None, 0
+            return True
+        return False
 
 # ---------------- Логика фласок ----------------
 
