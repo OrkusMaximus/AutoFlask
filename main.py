@@ -472,44 +472,35 @@ class ReadingFilter:
     max HP/MP меняется редко -> резкий скачок знаменателя подозрителен и
     принимается только после adapt_after одинаковых подряд чтений (смена шмота,
     уровень). Переполнение (cur > mx) мусор НЕ напоминает и проходит свободно.
-    Симметрично для cur: скачок cur при стабильном mx (980->9->980, потеря
-    цифр/слэша в OCR) - не урон; подозрительное cur принимается после двух
-    подряд согласованных чтений (реальный обвал задерживается на один тик)."""
 
-    def __init__(self, window: int = 6, tol: float = 0.25, adapt_after: int = 3,
-                 cur_window: int = 4, cur_tol: float = 0.5):
+    Числитель (cur) НЕ фильтруем: HP падает рывками, и обвал ниже порога —
+    событие, на которое бот обязан реагировать сразу; фильтр «стабильности
+    cur» (v3.2.2) при шуме OCR (300<->30) блокировал реальный урон намертво.
+    Одиночные выбросы cur (980->9->980) гасятся confirm_reads: следующее
+    чтение выше порога сбрасывает серию. Повторные выбросы ограничены
+    кулдауном нажатия; при ложных нажатиях поднимай confirm_reads, а не
+    возвращай cur-фильтр."""
+
+    def __init__(self, window: int = 6, tol: float = 0.25, adapt_after: int = 3):
         self.maxes: deque = deque(maxlen=window)
         self.tol = tol
         self.adapt_after = adapt_after
         self._pending: Optional[int] = None
         self._pending_n = 0
-        self.curs: deque = deque(maxlen=cur_window)
-        self.cur_tol = cur_tol
-        self._cur_pending: Optional[int] = None
-        self._cur_pending_n = 0
-        self._none_run = 0
 
     def accept(self, reading: Optional[Tuple[int, int]]) -> Optional[Tuple[int, int]]:
         if reading is None:
-            # Пропуск OCR не стирает подтверждение: чередование «промах/чтение»
-            # иначе вечно обнуляет pending, и реальный урон не проходит.
-            # Стираем только после длительной серии пропусков.
-            self._none_run += 1
-            if self._none_run >= NONE_GAP_LIMIT:
-                self._pending, self._pending_n = None, 0
-                self._cur_pending, self._cur_pending_n = None, 0
+            self._pending, self._pending_n = None, 0
             return None
-        self._none_run = 0
-        cur, mx = reading
+        _, mx = reading
         if not self.maxes:
             self.maxes.append(mx)
-            self.curs.append(cur)
             return reading
         ref = statistics.median(self.maxes)
         if abs(mx - ref) <= self.tol * ref:
             self.maxes.append(mx)
             self._pending, self._pending_n = None, 0
-            return reading if self._accept_cur(cur) else None
+            return reading
         if self._pending is not None and abs(mx - self._pending) <= self.tol * self._pending:
             self._pending_n += 1
         else:
@@ -518,35 +509,8 @@ class ReadingFilter:
             self.maxes.clear()
             self.maxes.append(mx)
             self._pending, self._pending_n = None, 0
-            self.curs.clear()
-            self._cur_pending, self._cur_pending_n = None, 0
             return reading
         return None
-
-    def _accept_cur(self, cur: int) -> bool:
-        """Cur меняется постепенно; скачок cur при стабильном mx (980->9->980) -
-        шум OCR (потеря цифр/слэша), а не урон. Подозрительное cur принимается
-        только после двух подряд согласованных readings."""
-        if not self.curs:
-            self.curs.append(cur)
-            return True
-        ref = statistics.median(self.curs)
-        if abs(cur - ref) <= self.cur_tol * ref:
-            self.curs.append(cur)
-            self._cur_pending, self._cur_pending_n = None, 0
-            return True
-        if self._cur_pending is not None and abs(cur - self._cur_pending) <= self.cur_tol * self._cur_pending:
-            self._cur_pending_n += 1
-        else:
-            self._cur_pending, self._cur_pending_n = cur, 1
-        if self._cur_pending_n >= 2:
-            # новый режим подтверждён: перестраиваем окно под него, иначе
-            # медиана застряла между старым и новым уровнем и будет осциллировать
-            self.curs.clear()
-            self.curs.append(cur)
-            self._cur_pending, self._cur_pending_n = None, 0
-            return True
-        return False
 
 # ---------------- Логика фласок ----------------
 

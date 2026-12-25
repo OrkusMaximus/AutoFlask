@@ -3,8 +3,10 @@
 Нажимает клавиши зелий (1 / 2) в Path of Exile 2, когда HP или MP опускается ниже заданного порога.
 
 ### Что нового в v3.2.3
-- Чтения HP / MP больше не теряются при промахах распознавания: одиночный пропуск не сбрасывает счётчик подтверждений, сброс — только после длительной серии пропусков (загрузка, переход). Раньше при чередующихся промахах низкое HP никогда не подтверждалось и зелье не тратилось.
-- Низкое HP с потерянным слэшем («50 980») распознаётся: прежний порог по отношению чисел отбрасывал именно такие чтения. Разовый шум (980 → 9 → 980) по-прежнему отсекает фильтр стабильности текущего значения.
+- Фильтр «стабильности текущего значения» из v3.2.2 убран полностью: при шуме распознавания (300 ↔ 30) он блокировал реальный обвал HP намертво — процент «застревал» на последнем высоком значении, зелье не тратилось. Остался фильтр стабильности максимума (знаменателя).
+- Одиночный шум (980 → 9 → 980) гасится подтверждением чтений: следующее чтение выше порога сбрасывает счётчик. Если повторный шум даст ложные нажатия — подними «Подтв. чтений» до 3 или откалибруй ROI; фильтр текущего значения не возвращать.
+- Одиночный пропуск распознавания больше не сбрасывает серию подтверждений; сброс — только после длительной серии пропусков (загрузка, переход).
+- Низкое HP с потерянным слэшем («50 980») распознаётся: прежний порог по отношению чисел отбрасывал именно такие чтения.
 - Исправлен выбор монитора: если mss не видит второй экран, берётся первый физический, а не зашитый 2560x1440.
 - Исправлен spec сборки: exe теперь включает все библиотеки Tesseract (прежний spec без DLL собирал нерабочий exe).
 
@@ -69,8 +71,10 @@
 Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a threshold you set.
 
 ### What's new in v3.2.3
-- HP / MP readings are no longer lost on recognition misses: a single missed tick no longer resets the confirmation streak; the streak resets only after a long run of misses (loading, transitions). Before, alternating misses kept low HP from ever confirming and the flask never fired.
-- Low HP with a lost slash ("50 980") is recognized: the old group-ratio gate discarded exactly those readings. Transient noise (980 -> 9 -> 980) is still suppressed by the current-value stability filter.
+- The current-value stability filter from v3.2.2 is removed entirely: with recognition noise (300 <-> 30) it blocked a real HP crash forever — the percentage "froze" at the last high value and the flask never fired. Only the max (denominator) stability filter remains.
+- Transient noise (980 -> 9 -> 980) is suppressed by confirm reads: the next above-threshold reading resets the streak. If repeated noise causes false presses, raise "Confirm reads" to 3 or recalibrate the ROI; do not bring the current-value filter back.
+- A single recognition miss no longer resets the confirmation streak; the streak resets only after a long run of misses (loading, transitions).
+- Low HP with a lost slash ("50 980") is recognized: the old group-ratio gate discarded exactly those readings.
 - Monitor pick fixed: if mss does not see a second screen, the first physical monitor is used instead of a hardcoded 2560x1440.
 - Build spec fixed: the exe now bundles all Tesseract libraries (the old spec without DLLs produced a broken exe).
 
