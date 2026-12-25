@@ -50,7 +50,7 @@ except ImportError:          # GUI покажет понятную диагно�
 if sys.platform == "win32":
     import keyboard
 
-APP_VERSION = "3.2.3"
+APP_VERSION = "3.2.4"
 
 # Maelstrom palette
 BG    = "#06030c"
@@ -331,23 +331,48 @@ _OCR_FIX = str.maketrans({
 })
 
 def parse_fraction(text: str) -> Optional[Tuple[int, int]]:
-    """'520/461' -> (520, 461). Слева может стоять соседнее число (щит/ward) —
-    берём самый ПРАВЫЙ паттерн число/число. Переполнение легально, мусор режется
-    отношением cur/mx. Если слэш потерян и групп ровно две — считаем их cur/max."""
+    """'520/980' -> (520, 980). Игра печатает тысячи через пробел
+    («1 059/1 059»), поэтому числа собираются из групп цифр: группа справа
+    всегда ровно 3 цифры, крайняя левая — 1-3. Слева может стоять щит/ward —
+    берём самое ПРАВОЕ число в своей половине до слэша. Если при склейке
+    получилось cur > mx*2 (в ward-случае ward склеился с cur) — следующий
+    вариант правее. Если слэш потерян и групп ровно две — считаем их cur/max."""
     t = (text or "").translate(_OCR_FIX)
-    last = None
-    for mm in re.finditer(r"(\d{1,7})\s*/\s*(\d{1,7})", t):
-        last = mm
-    if last is not None:
-        cur, mx = int(last.group(1)), int(last.group(2))
-    else:
-        groups = re.findall(r"\d{1,7}", t)
-        if len(groups) != 2:
+    t = t.replace("\u00a0", " ").replace("\u202f", " ")
+    parts = t.split("/")
+
+    def candidates(seg: str) -> List[int]:
+        """Число из цифры справа: варианты склейки групп от самой широкой.
+        Одиночная группа (OCR уже склеил тысячи) — как есть."""
+        groups = re.findall(r"\d+", seg)
+        if not groups:
+            return []
+        if len(groups) == 1:
+            return [int(groups[0])]
+        out = []
+        for k in range(len(groups), 1, -1):
+            chunk = groups[-k:]
+            if all(len(g) == 3 for g in chunk[1:]) and 1 <= len(chunk[0]) <= 3:
+                out.append(int("".join(chunk)))
+        out.append(int(groups[-1]))
+        return out
+
+    if len(parts) >= 2:
+        mxs = candidates(parts[-1])
+        if not mxs:
             return None
-        # Слитые группы без слэша: считаем cur/max. Разовый шум (980->9->980)
-        # отсекает фильтр стабильности cur (подтверждение двумя тиками);
-        # порог по отношении групп отбрасывал НИЗКОЕ реальное HP («50 980»).
-        cur, mx = int(groups[0]), int(groups[1])
+        mx = mxs[0]
+        for cur in candidates(parts[-2]):
+            if 0 <= cur <= mx * MAX_OVERFLOW_RATIO:
+                return cur, mx
+        return None
+
+    groups = re.findall(r"\d{1,7}", t)
+    if len(groups) != 2:
+        return None
+    # Слитые группы без слэша: считаем cur/max. Разовый шум («9 980»,
+    # «1 059» без второй половины) отсекает серия подтверждений в FlaskLogic.
+    cur, mx = int(groups[0]), int(groups[1])
     if mx <= 0 or cur > mx * MAX_OVERFLOW_RATIO:
         return None
     return cur, mx

@@ -2,6 +2,9 @@
 
 Нажимает клавиши зелий (1 / 2) в Path of Exile 2, когда HP или MP опускается ниже заданного порога.
 
+### Что нового в v3.2.4
+- Исправлено чтение HP ≥ 1000: игра печатает тысячи через пробел («1 059/1 059»), из-за чего распознавание давало «1059/1 059» и значение не собиралось — HP показывалось как «--» и зелье не тратилось. Парсер теперь собирает числа из групп цифр (группа справа — ровно 3 цифры), понимает nbsp-разделитель и не путает ward («30 789/789») с разделителями разрядов («30 1 059/1 059»).
+
 ### Что нового в v3.2.3
 - Фильтр «стабильности текущего значения» из v3.2.2 убран полностью: при шуме распознавания (300 ↔ 30) он блокировал реальный обвал HP намертво — процент «застревал» на последнем высоком значении, зелье не тратилось. Остался фильтр стабильности максимума (знаменателя).
 - Одиночный шум (980 → 9 → 980) гасится подтверждением чтений: следующее чтение выше порога сбрасывает счётчик. Если повторный шум даст ложные нажатия — подними «Подтв. чтений» до 3 или откалибруй ROI; фильтр текущего значения не возвращать.
@@ -69,6 +72,9 @@
 # autoFlask (English)
 
 Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a threshold you set.
+
+### What's new in v3.2.4
+- Fixed HP reading at >= 1000: the game prints thousands separated by a space ("1 059/1 059"), so recognition produced "1059/1 059" and the value never assembled — HP showed "--" and the flask never fired. The parser now builds numbers from digit groups (the right group is exactly 3 digits), handles nbsp separators, and tells ward numbers ("30 789/789") apart from digit separators ("30 1 059/1 059").
 
 ### What's new in v3.2.3
 - The current-value stability filter from v3.2.2 is removed entirely: with recognition noise (300 <-> 30) it blocked a real HP crash forever — the percentage "froze" at the last high value and the flask never fired. Only the max (denominator) stability filter remains.
