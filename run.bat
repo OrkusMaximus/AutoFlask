@@ -1,7 +1,7 @@
 @echo off
 REM autoFlask launcher (ASCII only, no Cyrillic)
 echo ============================================
-echo  autoFlask - launch / build
+echo  autoFlask - launch
 echo ============================================
 echo.
 
@@ -49,7 +49,7 @@ exit /b 1
 :found
 echo.
 echo [1/2] Installing dependencies...
-%PY_CMD% -m pip install --quiet mss opencv-python numpy pyautogui pyinstaller
+%PY_CMD% -m pip install --quiet -r "%~dp0requirements.txt"
 if errorlevel 1 (
     echo [ERROR] pip install failed. Check internet.
     pause
