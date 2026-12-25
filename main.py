@@ -50,7 +50,7 @@ except ImportError:          # GUI покажет понятную диагно�
 if sys.platform == "win32":
     import keyboard
 
-APP_VERSION = "3.2.2"
+APP_VERSION = "3.2.3"
 
 # Maelstrom palette
 BG    = "#06030c"
@@ -78,7 +78,7 @@ TEXT_SAT_KEEP = 0.70       # min-канал >= 0.70*max -> пиксель поч
 TEXT_GROW_V   = 110        # дорастание антиалиасных краёв вокруг ядра глифа
 TEXT_TARGET_H = 44         # целевая высота глифа для tesseract, px
 MAX_OVERFLOW_RATIO = 2.0   # cur > mx*2 — мусор OCR (вставка цифры), не overflow
-FALLBACK_MAX_RATIO = 10.0  # две группы без слэша: разница на порядок+ = артефакт
+NONE_GAP_LIMIT = 4         # подряд пропавших чтений перед сбросом подтверждения
 HUD_TEXT_MIN   = 165       # min-канал яркости для "цифры видны"
 HUD_BRIGHT_MIN = 15        # минимум ярких пикселей, чтобы считать HUD видимым
 HUD_MISS_LIMIT = 3         # подряд пропавших тиков перед паузой
@@ -279,7 +279,9 @@ class ScreenCapture:
 
     def monitor(self) -> dict:
         try:
-            return self._sct().monitors[1]
+            mons = self._sct().monitors
+            # mss: monitors[0] — все экраны вместе; monitors[N>0] — физический N
+            return mons[1] if len(mons) > 1 else mons[0]
         except Exception:
             return {"left": 0, "top": 0, "width": 2560, "height": 1440}
 
@@ -342,11 +344,10 @@ def parse_fraction(text: str) -> Optional[Tuple[int, int]]:
         groups = re.findall(r"\d{1,7}", t)
         if len(groups) != 2:
             return None
+        # Слитые группы без слэша: считаем cur/max. Разовый шум (980->9->980)
+        # отсекает фильтр стабильности cur (подтверждение двумя тиками);
+        # порог по отношении групп отбрасывал НИЗКОЕ реальное HP («50 980»).
         cur, mx = int(groups[0]), int(groups[1])
-        # Слитые группы без слэша: «789 789» — потерянный слэш, а «9 980» —
-        # потерянные цифры первой группы. Разница на порядок+ = артефакт.
-        if max(cur, mx) > FALLBACK_MAX_RATIO * max(1, min(cur, mx)):
-            return None
     if mx <= 0 or cur > mx * MAX_OVERFLOW_RATIO:
         return None
     return cur, mx
@@ -486,12 +487,19 @@ class ReadingFilter:
         self.cur_tol = cur_tol
         self._cur_pending: Optional[int] = None
         self._cur_pending_n = 0
+        self._none_run = 0
 
     def accept(self, reading: Optional[Tuple[int, int]]) -> Optional[Tuple[int, int]]:
         if reading is None:
-            self._pending, self._pending_n = None, 0
-            self._cur_pending, self._cur_pending_n = None, 0
+            # Пропуск OCR не стирает подтверждение: чередование «промах/чтение»
+            # иначе вечно обнуляет pending, и реальный урон не проходит.
+            # Стираем только после длительной серии пропусков.
+            self._none_run += 1
+            if self._none_run >= NONE_GAP_LIMIT:
+                self._pending, self._pending_n = None, 0
+                self._cur_pending, self._cur_pending_n = None, 0
             return None
+        self._none_run = 0
         cur, mx = reading
         if not self.maxes:
             self.maxes.append(mx)
@@ -552,13 +560,24 @@ class FlaskLogic:
         self.streak = {"hp": 0, "mp": 0}
         self.last_action = {"hp": 0.0, "mp": 0.0}
         self.last_pct: Dict[str, Optional[float]] = {"hp": None, "mp": None}
+        self._none_run = {"hp": 0, "mp": 0}
         self.killswitch = False
 
     def process(self, name: str, raw: Optional[Tuple[int, int]]) -> Optional[str]:
         orb = getattr(self.config, name)
         if self.killswitch or not orb.enabled:
             self.streak[name] = 0
+            self._none_run[name] = 0
             return None
+        if raw is None:
+            # Одиночный пропуск OCR не обнуляет серию подтверждений (иначе
+            # при чередующихся промахах низкое HP никогда не подтвердится);
+            # сброс — только после серии пропусков (загрузка/переход).
+            self._none_run[name] += 1
+            if self._none_run[name] >= NONE_GAP_LIMIT:
+                self.streak[name] = 0
+            return None
+        self._none_run[name] = 0
         reading = self.filters[name].accept(raw)
         if reading is None:
             self.streak[name] = 0

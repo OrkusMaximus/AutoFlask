@@ -5,3 +5,7 @@ dist/
 tesseract.exe
 eng.traineddata
 autoFlask.log
+config.json
+autoFlask.log.old
+*_roi.png
+*_thresh.png

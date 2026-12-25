@@ -2,6 +2,12 @@
 
 Нажимает клавиши зелий (1 / 2) в Path of Exile 2, когда HP или MP опускается ниже заданного порога.
 
+### Что нового в v3.2.3
+- Чтения HP / MP больше не теряются при промахах распознавания: одиночный пропуск не сбрасывает счётчик подтверждений, сброс — только после длительной серии пропусков (загрузка, переход). Раньше при чередующихся промахах низкое HP никогда не подтверждалось и зелье не тратилось.
+- Низкое HP с потерянным слэшем («50 980») распознаётся: прежний порог по отношению чисел отбрасывал именно такие чтения. Разовый шум (980 → 9 → 980) по-прежнему отсекает фильтр стабильности текущего значения.
+- Исправлен выбор монитора: если mss не видит второй экран, берётся первый физический, а не зашитый 2560x1440.
+- Исправлен spec сборки: exe теперь включает все библиотеки Tesseract (прежний spec без DLL собирал нерабочий exe).
+
 ### Что нового в v3.2.2
 - HP больше не «скачет» и зелье не тратится впустую на полном баке: резкий скачок текущего числа при неизменном максимуме (980 -> 9 -> 980) распознаётся как шум распознавания и не считается уроном.
 - Чтение без слэша («9 980») с разницей чисел на порядок больше больше не принимается за жизнь/максимум.
@@ -61,6 +67,12 @@
 # autoFlask (English)
 
 Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a threshold you set.
+
+### What's new in v3.2.3
+- HP / MP readings are no longer lost on recognition misses: a single missed tick no longer resets the confirmation streak; the streak resets only after a long run of misses (loading, transitions). Before, alternating misses kept low HP from ever confirming and the flask never fired.
+- Low HP with a lost slash ("50 980") is recognized: the old group-ratio gate discarded exactly those readings. Transient noise (980 -> 9 -> 980) is still suppressed by the current-value stability filter.
+- Monitor pick fixed: if mss does not see a second screen, the first physical monitor is used instead of a hardcoded 2560x1440.
+- Build spec fixed: the exe now bundles all Tesseract libraries (the old spec without DLLs produced a broken exe).
 
 ### What's new in v3.2.2
 - HP no longer "jitters" and no flask is wasted at full: a sharp jump of the current value with a stable max (980 -> 9 -> 980) is treated as recognition noise, not damage.
