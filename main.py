@@ -220,7 +220,7 @@ def setup_tesseract(diag: List[str]) -> bool:
             d(f"TESSDATA_PREFIX={bundle}")
         elif os.path.exists(sub_eng):
             os.environ["TESSDATA_PREFIX"] = os.path.join(bundle, "tessdata")
-            d(f"TESSDATA_PREFIX={bundle}tessdata")
+            d(f"TESSDATA_PREFIX={bundle}\\tessdata")
         else:
             d("ВНИМАНИЕ: eng.traineddata не найден в сборке")
     else:
