@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-autoFlask — авто-зелья для Path of Exile 2 по OCR цифр HP/MP.
+autoFlask — авто-зелья для Path of Exile 2 по HP/MP из памяти Life component.
 
-Конвейер: захват двух малых ROI (mss) -> маска глифов «яркий И ахроматичный»
--> tesseract с confidence-гейтом -> парсер «число/число» (включая тысячи
-через пробел) -> фильтр стабильности знаменателя -> нажатие клавиши зелья.
-История версий: README.md. Настройки: config.json рядом с exe.
+Основной источник — poe2_memory (AOB -> GameState -> AreaInstance -> Life),
+OCR двух малых ROI остаётся fallback. История версий: README.md.
+Настройки: config.json рядом с exe.
 """
 import sys
 import os
@@ -35,10 +34,15 @@ try:
 except ImportError:          # GUI покажет понятную диагностику, а не упадёт
     pytesseract = None
 
+try:
+    from poe2_memory import MemoryEngine
+except ImportError:
+    MemoryEngine = None       # без модуля работы через память — OCR fallback
+
 if sys.platform == "win32":
     import keyboard
 
-APP_VERSION = "3.2.6"
+APP_VERSION = "3.3.0"
 
 # Maelstrom palette
 BG    = "#06030c"
@@ -572,10 +576,13 @@ class FlaskLogic:
                 self.streak[name] = 0
             return None
         self._none_run[name] = 0
-        reading = self.filters[name].accept(raw)
-        if reading is None:
-            self.streak[name] = 0
-            return None
+        if getattr(raw, "memory", False):
+            reading = raw
+        else:
+            reading = self.filters[name].accept(raw)
+            if reading is None:
+                self.streak[name] = 0
+                return None
         cur, mx = reading
         pct = cur / mx * 100.0
         self.last_pct[name] = pct
@@ -688,6 +695,8 @@ class GuiApp:
 
         self.capture = ScreenCapture()
         self.engine = OcrEngine()
+        self.memory = MemoryEngine() if MemoryEngine is not None else None
+        self._memory_error_logged = False
         self.logic = FlaskLogic(config)
         self.debug_view: Optional[DebugView] = None
 
@@ -932,6 +941,7 @@ class GuiApp:
     def _diagnose(self):
         self._rotate_log()
         self.log(f"autoFlask v{APP_VERSION} запуск...")
+        self.log("HP/MP: память Life component + OCR fallback")
         ok = setup_tesseract(self.diag)
         for line in self.diag:
             self.log(line)
@@ -1040,6 +1050,15 @@ class GuiApp:
 
     # ---- рабочий цикл ----
 
+    def _process_reading(self, name: str, reading):
+        action = self.logic.process(name, reading)
+        if not action:
+            return
+        self.events.put(("action", action))
+        err = self.logic.press(getattr(self.config, name).key)
+        if err:
+            self.events.put(("log", f"ОШИБКА: {err}"))
+
     def _loop(self):
         with ThreadPoolExecutor(max_workers=2) as pool:
             while not self.stop_event.is_set():
@@ -1050,12 +1069,28 @@ class GuiApp:
                     frame = (self.capture.grab_full()
                              if self.config.debug_view else None)
 
+                    memory_readings = {}
+                    if self.memory is not None:
+                        try:
+                            memory_readings = self.memory.read_vitals()
+                        except Exception as e:
+                            if not self._memory_error_logged:
+                                self.events.put(("log", f"память: {e}; fallback OCR"))
+                                self._memory_error_logged = True
+
                     readings: Dict[str, Optional[tuple]] = {"hp": None, "mp": None}
                     rois: Dict[str, np.ndarray] = {}
                     for name in ("hp", "mp"):
                         orb = getattr(self.config, name)
                         if not orb.enabled:
                             self.logic.process(name, None)
+                            continue
+                        memory_reading = memory_readings.get(name)
+                        if memory_reading is not None:
+                            readings[name] = memory_reading
+                            self.engine.last_raw[name] = "память: Life component"
+                            self.engine.last_region[name] = None
+                            self._process_reading(name, memory_reading)
                             continue
                         rx, ry, rw, rh = region_px(orb, mon)
                         roi = self.capture.grab_region(rx, ry, rw, rh)
@@ -1085,12 +1120,7 @@ class GuiApp:
                         except Exception:
                             r = None
                         readings[name] = r
-                        action = self.logic.process(name, r)
-                        if action:
-                            self.events.put(("action", action))
-                            err = self.logic.press(getattr(self.config, name).key)
-                            if err:
-                                self.events.put(("log", f"ОШИБКА: {err}"))
+                        self._process_reading(name, r)
 
                     pcts = dict(self.logic.last_pct)
                     self.events.put(("readings", readings, pcts, frame, screen))

@@ -5,3 +5,4 @@ keyboard==0.13.5
 pyautogui==0.9.54
 Pillow==13.0.0
 pytesseract==0.3.13
+pymem==1.14.0

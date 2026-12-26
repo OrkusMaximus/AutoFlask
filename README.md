@@ -2,6 +2,11 @@
 
 Нажимает клавиши зелий (1 / 2) в Path of Exile 2, когда HP или MP опускается ниже заданного порога.
 
+### Что нового в v3.3.0
+- HP и MP теперь читаются из памяти игры через Life component — по схеме POE2Radar: AOB -> GameState -> AreaInstance -> локальный игрок -> Life.
+- Offset’ы внутри Life component самоисцеляются после небольших сдвигов расположения пулов; если память недоступна, работает прежний OCR-fallback.
+- Для чтения памяти может потребоваться запуск от администратора. Само чтение не добавляет ToS-риск: риск даёт автоматические нажатия клавиш.
+
 ### Что нового в v3.2.6
 - Качество кода: удалено мёртвое вычисление уверенности в OCR; насос событий устойчив к битым событиям (раньше одно исключение замораживало обновление статуса навсегда); кнопка KILL теперь следует за состоянием логики при перезагрузке конфига; палитра меню — через константы; docstring модуля очищен от чейнджлога.
 - Исправлено деление на нуле при OCR-мусоре вида «0/0» — такие чтения теперь отбрасываются.
@@ -54,7 +59,7 @@
 - Кнопки СТАРТ / СТОП / KILL с подсветкой; журнал и окно Debug - в едином стиле.
 
 ### Что делает
-- Следит за цифрами HP и MP на экране.
+- Читает HP и MP из памяти игры; OCR используется как fallback.
 - Когда HP или MP падает ниже порога - нажимает нужную клавишу зелья.
 - Работает на активном мониторе, при любом разрешении.
 
@@ -74,7 +79,7 @@
 - **File menu** - сохранение / загрузка настроек.
 
 ### Примечания
-- Во время загрузочных экранов и переходов между локациями зелья НЕ нажимаются (программа видит что на экране нет цифр и остаётся в покое).
+- При недоступной памяти OCR-fallback во время загрузочных экранов паузится; чтение из памяти работает независимо от OCR.
 - Если HP или MP выше максимума (переполнение) - зелье не тратится.
 - Настройки сохраняются в `config.json` рядом с программой.
 
@@ -83,6 +88,11 @@
 # autoFlask (English)
 
 Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a threshold you set.
+
+### What's new in v3.3.0
+- HP and MP are now read from the game memory through the Life component, following POE2Radar: AOB -> GameState -> AreaInstance -> local player -> Life.
+- Vital offsets inside the Life component self-heal after small layout shifts; if memory reading is unavailable, the previous OCR fallback is used.
+- Memory reading may require running as administrator. Reading itself adds no ToS risk: the risk comes from automatic key presses.
 
 ### What's new in v3.2.6
 - Code-quality pass: removed a dead confidence computation in OCR; the event pump now survives malformed events (previously one exception froze status updates for good); the KILL button follows the logic state on config reload; menu palette uses constants; module docstring cleaned of the changelog.
@@ -136,7 +146,7 @@ Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a t
 - START / STOP / KILL buttons with hover highlight; log and debug view restyled.
 
 ### What it does
-- Watches the HP and MP numbers on your screen.
+- Reads HP and MP from the game memory; OCR is used as a fallback.
 - When HP or MP falls below your threshold, it presses the matching flask key.
 - Works on the active monitor, any resolution.
 
@@ -156,6 +166,6 @@ Presses your flask keys (1 / 2) in Path of Exile 2 when HP or MP drops below a t
 - **File menu** - save / load your settings.
 
 ### Notes
-- During loading screens and location transitions the flasks are NOT pressed (the program sees there are no numbers on screen and stays idle).
+- If memory reading is unavailable, the OCR fallback pauses during loading screens; memory reading works independently of OCR.
 - If HP or MP goes above its maximum (overflow), the flask is not wasted.
 - Settings are saved to `config.json` next to the program.
